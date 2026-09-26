@@ -39,10 +39,14 @@ function attributes(tag) {
  * null means the store answered but offers nothing for that id (not a store extension).
  * The response is a fixed, flat schema, so a strict pattern read is enough; anything that
  * does not match is simply absent.
+ *
+ * An id the store does not know comes back self-closing, `<app appid=".." status=
+ * "error-unknownApplication"/>`. Read as an opening tag, it would take the NEXT app's
+ * update as its own and hide that app's, so both forms are matched explicitly.
  */
 function parseUpdateResponse(xml) {
   const result = new Map();
-  for (const [, appTag, body] of String(xml).matchAll(/<app\b([^>]*)>([\s\S]*?)<\/app>/g)) {
+  for (const [, appTag, body = ''] of String(xml).matchAll(/<app\b([^>]*?)(?:\/>|>([\s\S]*?)<\/app>)/g)) {
     const app = attributes(appTag);
     if (!/^[a-p]{32}$/.test(app.appid || '')) continue;
     const check = /<updatecheck\b([^>]*)\/?>/.exec(body);

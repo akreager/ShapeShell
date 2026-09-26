@@ -607,6 +607,19 @@ test('the store response is read into version, url, hash and size', () => {
   assert.equal(found.get('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), null);
 });
 
+// The store's real answer for an id it does not know is self-closing (2026-09-26). The
+// parser once read it as an opening tag, so an unlisted extension sorting first took the
+// next extension's update as its own: a bogus update, a dead store link, and the real
+// extension's updates went unnoticed.
+test('an id the store does not know takes nothing from the id after it', () => {
+  const found = updates.parseUpdateResponse('<?xml version="1.0" encoding="UTF-8"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0" server="prod">'
+    + '<daystart elapsed_days="7208" elapsed_seconds="33703"/>'
+    + '<app appid="cgapcgjkahpmlbnmjcecdebdeigkpoda" status="error-unknownApplication"/>'
+    + '<app appid="hanbmgaepnkkmmgafdpfocnjhfccckoh" cohort="1::" status="ok"><updatecheck codebase="https://clients2.googleusercontent.com/crx/blobs/def/HANB_1_2_29_0.crx" status="ok" version="1.2.29"/></app></gupdate>');
+  assert.equal(found.get('cgapcgjkahpmlbnmjcecdebdeigkpoda'), null);
+  assert.equal(found.get('hanbmgaepnkkmmgafdpfocnjhfccckoh')?.version, '1.2.29');
+});
+
 test('the update check asks for the newest build of each id', () => {
   const url = updates.updateCheckUrl(['nngceckbapebfimnlniiiahkandclblb'], '152.0.7977.78');
   assert.match(url, /prodversion=152\.0\.7977\.78/);

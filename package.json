@@ -1,7 +1,7 @@
 {
   "name": "shapeshell",
   "productName": "ShapeShell",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Unofficial Linux desktop app for Onshape, with a SpaceMouse bridge built in",
   "license": "MIT",
   "private": true,

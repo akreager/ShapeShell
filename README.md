@@ -13,25 +13,41 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 - Rounded corners matching GNOME, squaring off when maximized
 - Window size and position remembered; new windows match the main window
 - Links that would open browser tabs open as separate windows; off-site links go to your system browser
+- **Chrome extensions** from a supported list — Bitwarden, Onshape Drawing Comfort and Rally for Onshape — installed from the menu, with their icons and popups in the toolbar. See [Extensions](#extensions)
 
 Known behavior:
 
 - **You sign in on each launch.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk. A browser only appears to remember you because its process keeps running. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
 - **An aging SpaceMouse can drop off USB mid-motion**, leaving the model orbiting on its own. Click away from the window to stop it, then replug the device.
+- **Installing or removing an extension reaches an open Onshape page only after you reload it**, as in Chrome.
 
 ## Install
 
 Download `ShapeShell-<version>-x86_64.flatpak` from the [latest release](https://github.com/akreager/ShapeShell/releases/latest), then:
 
 ```bash
-flatpak install --user --bundle ShapeShell-0.1.0-x86_64.flatpak
+flatpak install --user --bundle ShapeShell-0.2.0-x86_64.flatpak
 ```
 
 A `.flatpak` file is an installer package, not a program — running it directly (`./ShapeShell-….flatpak`) fails with "permission denied". Install it with the command above, or open it in GNOME Software / KDE Discover, then launch ShapeShell from your app menu.
 
-For hardware WebGL on **NVIDIA**, Flatpak needs the GL extension matching your *exact* driver version, e.g. `org.freedesktop.Platform.GL.nvidia-595-84` for driver 595.84. `flatpak update` normally installs it; reinstall it after driver updates. AMD and Intel need nothing extra.
+For hardware WebGL on **NVIDIA**, Flatpak needs the GL extension matching your *exact* driver version, e.g. `org.freedesktop.Platform.GL.nvidia-595-91-07` for driver 595.91.07. `flatpak update` normally installs it; reinstall it after driver updates. AMD and Intel need nothing extra.
 
 Uninstall with `flatpak uninstall --user io.github.akreager.ShapeShell`.
+
+## Extensions
+
+Open the menu and choose **Manage Extensions…**. The window lists the supported extensions; **Install** downloads one and adds its icon to the toolbar. Web Store extensions (Bitwarden, Rally for Onshape) install their newest release, accepted only if its signature proves it is the listed extension and it asks for no more permissions than the list allows. Drawing Comfort is pinned to a reviewed commit on GitHub.
+
+ShapeShell checks for updates at launch and when the window opens, and never installs one on its own: a dot on the menu item means one is waiting.
+
+Anything else can be installed from a `.crx` file or an unpacked folder, from the buttons at the bottom of the window, after a warning. These are unsupported: they may need Chrome APIs that ShapeShell doesn't provide.
+
+Limits worth knowing:
+
+- Bitwarden works on its own — log in, 2FA, unlock and autofill — but it can't link to the Bitwarden desktop app, so there is no biometric unlock.
+- Extension keyboard shortcuts and desktop notifications from extensions aren't supported.
+- The Flatpak keeps its own extensions and sign-ins, separate from a run from source.
 
 ## SpaceMouse
 
@@ -92,6 +108,9 @@ npm start
 | `npm run calibrate` | SpaceMouse calibration, from a source checkout |
 | `npm run bridge-config` | Print the bridge's effective settings |
 | `npm run gpu-check` | Assert hardware WebGL, with a `--disable-gpu` negative control |
+| `npm run test-extensions` | Unit tests for the extension installer and update checks (`TEST_NETWORK=1` adds live downloads) |
+| `npm run smoke-extensions` | Toolbar, popup and Manage Extensions regression test in a real window |
+| `npm run smoke-launch` | Check that `npm start` still puts a window on screen |
 | `npm run fix-sandbox` | Fix `chrome-sandbox` ownership, for running from source |
 
 ## Credits
@@ -101,4 +120,6 @@ SpaceMouse support comes from [spacemouse_linux_ws](https://github.com/kchellapp
 ## Docs
 
 - [CLAUDE.md](CLAUDE.md) — architecture, decisions, measured findings, and the things that will bite you
+- [docs/extensions-plan.md](docs/extensions-plan.md) — how extension support works, and everything measured along the way
+- [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController
 - [onshapeAppliance.md](onshapeAppliance.md) — the original handoff spec; several of its decisions were later dropped, so read CLAUDE.md first

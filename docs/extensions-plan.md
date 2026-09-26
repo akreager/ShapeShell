@@ -1,6 +1,6 @@
 # Extension support: plan
 
-Branch: `feature/extensions`. Status: phases 0-4 and 6 done — see [Phase 0 results](#phase-0-results), [Phase 1 results](#phase-1-results), [Phase 2 results](#phase-2-results), [Phase 3 results](#phase-3-results) and [Phase 4 results](#phase-4-results-manage-extensions). Bitwarden works end to end (login, 2FA, unlock, autofill), verified against a real vault. Extensions are installed, updated, pinned and removed from the **Manage Extensions** window, which downloads supported extensions itself; `SHAPESHELL_DEV_EXTENSIONS` still side-loads from source for development. Replaces the design-only handoff from 2026-09-19. Where the two disagree, this file wins; `CLAUDE.md` wins over both.
+Branch: `feature/extensions`. Status: all phases done — see [Phase 0 results](#phase-0-results), [Phase 1 results](#phase-1-results), [Phase 2 results](#phase-2-results), [Phase 3 results](#phase-3-results), [Phase 4 results](#phase-4-results-manage-extensions) and [Phase 5 results](#phase-5-results-flatpak). Verified in the installed 0.2.0 Flatpak on 2026-09-26. Bitwarden works end to end (login, 2FA, unlock, autofill), verified against a real vault. Extensions are installed, updated, pinned and removed from the **Manage Extensions** window, which downloads supported extensions itself; `SHAPESHELL_DEV_EXTENSIONS` still side-loads from source for development. Replaces the design-only handoff from 2026-09-19. Where the two disagree, this file wins; `CLAUDE.md` wins over both.
 
 ## Goal
 
@@ -41,7 +41,7 @@ Each phase ends with something runnable. None of them touch `main` until the fea
 2. ~~**Bitwarden compatibility.**~~ DONE; login, 2FA, unlock and autofill verified against a real vault. See [Phase 2 results](#phase-2-results).
 3. ~~**Install pipeline and allowlist.**~~ DONE; results below. The menu can install; the management UI is phase 4.
 4. ~~**Management UI.**~~ DONE; results below. Redesigned 2026-09-24 as the Manage Extensions window.
-5. **Flatpak.** Portal chooser, persistence under `~/.var/app/…`, and no new finish-args.
+5. ~~**Flatpak.**~~ DONE 2026-09-26: portal chooser, persistence under `~/.var/app/…`, and no new finish-args, all verified in the installed bundle. See [Phase 5 results](#phase-5-results-flatpak).
 6. ~~**Getting the package in the first place.**~~ DONE with phase 4: supported extensions are downloaded by the app. See [Installing without a browser](#installing-without-a-browser).
 
 Regression checks after every phase: SpaceMouse still drives the viewport, the bridge cert is still pinned (rogue-server test), `Seccomp: 2` on the renderers, frame time unchanged, and extension-opened windows go through `createWindow` or are blocked.
@@ -235,6 +235,33 @@ Verified: `npm run test-extensions` 66 passed (`TEST_NETWORK=1` adds a live stor
 
 Not yet verified: the native window buttons' strip colour against a light GNOME theme, and the window on KDE or another desktop. A screen capture does not include the natively drawn buttons.
 
+## Phase 5 results: Flatpak
+
+Measured 2026-09-26 on the installed 0.2.0 bundle (`flatpak install --user --bundle`): Electron 44.4.1, GNOME 50 Wayland, NVIDIA 595.91.07. The automated checks were driven over CDP, and the portal calls were read off the session bus with `dbus-monitor` while the owner ran the manual ones.
+
+**No new finish-args.** The permission set is 0.1.0's exactly: wayland with fallback-x11, ipc, dri, network, `/run/spnav.sock` and `xdg-config/spacemouse-bridge`. Downloads use the network access the app already had. The file choosers, the save dialog and link opening all go through xdg-desktop-portal, which a Flatpak may call by default. `chrome.notifications` is an inert shim, and nothing called `org.freedesktop.Notifications`.
+
+| Check | Result |
+|---|---|
+| Install from the Manage window | All three supported extensions download, verify and load inside the sandbox. Bitwarden came down as 2026.9.2, newer than the reviewed build, and was accepted under its ceiling. |
+| Install .crx file… | `FileChooser.OpenFile`, modal on the Manage window, with the `*.crx` filter. It returns a document-portal path (`/run/user/1000/doc/<id>/unlisted.crx`), which the installer reads. |
+| Install unpacked folder… | The same call with `directory: true`, returning `/run/user/1000/doc/<id>/action-probe`. A document-portal path lasts only while the app runs; installs copy into `Extensions/<key>/current`, so nothing depends on it. |
+| Source links | `OpenURI.OpenURI` through the runtime's `xdg-open`, opening in the host browser. |
+| Saving an Onshape export | `FileChooser.SaveFile` with Onshape's file name; the file lands where chosen. This was the one Flatpak behaviour left unverified since 0.1.0. |
+| Persistence | Installs live in `~/.var/app/io.github.akreager.ShapeShell/config/ShapeShell/Extensions/`. After a restart all three keep their extension id and their `chrome.storage` (a marker written before, read back after), and none is reported as changed on disk. |
+| Sandbox | Every renderer, extension renderers included, runs with `Seccomp: 2`; no process has `--no-sandbox`. |
+| Bitwarden | The worker boots with the preload shim loaded from inside `app.asar`, and the popup renders. Login and autofill verified by hand. |
+| Drawing Comfort, Rally | Verified by hand in a drawing and a Part Studio. |
+| Regression checks | The bridge runs from `/app` and answers the page with 200. A rogue TLS server on the bridge's IP, with a valid SAN for it, is rejected (`[bridge] rejected cert` in the log). Public HTTPS verifies and a self-signed public host is refused. Hardware WebGL on the GTX 1660, median frame 16.7ms. SpaceMouse drives the viewport (by hand). The bridge exits with code 0 on quit and releases 8181. |
+
+What did not behave as assumed:
+
+- **`flatpak run --env=XDG_CONFIG_HOME=…` does not move the profile.** Flatpak sets the XDG directories after applying `--env`, so a test run meant for a throwaway profile ran on the real one. The profile can't be redirected that way.
+- **Zypak rewrites child command lines into one space-joined string.** A check that splits `/proc/<pid>/cmdline` on NUL to find `--type=renderer` finds no renderers at all; match `--type=` in the joined string.
+- **Drawing Comfort has no content-script world outside drawings.** Its `include_globs` limit it to `production-drawing-*.onshape.com/editor*`, so its absence from the sign-in page is correct.
+
+Found and fixed: the Web Store update check gave an extension the store does not know the next extension's update. See [Known bugs](#known-bugs).
+
 ## Installing without a browser
 
 **Resolved 2026-09-24**, as recommended below: signed store builds track the newest release,
@@ -286,6 +313,7 @@ be decided deliberately rather than slipped in with the download button.
 
 ## Decisions
 
+- **Merging waits for the Onshape extensions' authors (2026-09-26).** Drawing Comfort (0BSD) and Rally for Onshape (MIT) already permit this, and ShapeShell downloads the authors' own builds rather than shipping copies. Even so, the owner wants each author's acknowledgment before the supported list reaches `main` or a release. The branch is otherwise ready: 0.2.0 is built and verified.
 - **An extension's id is left path-derived; the store key is not injected (2026-09-20).** Bitwarden's login, 2FA, unlock and autofill all work with an id derived from its install path, so nothing depends on the Web Store id at runtime. The installed path is fixed under the app's data directory, so the id is stable across launches and updates.
 - **The supported list is the extension experience; anything else installs behind a warning (2026-09-24).** Supersedes the allowlist-only decision below. The two install menu items are replaced by **Manage Extensions…**, a separate window (as browsers do) listing supported extensions. Each row has a source link (Web Store or GitHub, opened in the default browser), install/update, pin and remove. Footer buttons install an unsupported `.crx` or unpacked folder after a "here be dragons" dialog: Cancel is the default, and confirm stays disabled until an "I understand" box is ticked. Once installed, an unsupported extension behaves like any other (pin, remove), with an "Unsupported" badge.
   - **Store extensions track the latest release.** This resolves the version skew in [Installing without a browser](#installing-without-a-browser): a store CRX is accepted on a valid signature for the listed id, a version floor, and a permission ceiling. A build that asks for more than the ceiling is refused and the installed version kept. There is no byte pin. Unpacked extensions (Drawing Comfort) stay pinned.
@@ -297,6 +325,7 @@ be decided deliberately rather than slipped in with the download button.
 
 ## Known bugs
 
+- ~~**An extension the store does not know steals the next one's update**~~ FIXED 2026-09-26, found in the Flatpak run. For an unknown id the store answers with a self-closing `<app appid=".." status="error-unknownApplication"/>`, and `parseUpdateResponse` read it as an opening tag, taking everything up to the next app's `</app>`. Installed extensions are checked in directory order, so the test CRX (`cgapcgjk…`) took Rally's version and download URL. Its row showed a bogus update and a Web Store link to a page that does not exist, the menu's update dot lit, and Rally's real updates would have gone unnoticed. Any sideloaded or delisted store-signed extension would do the same. It was never exploitable: "update" re-queries that id alone, which returns nothing, and a CRX must prove the expected id anyway. The parser now matches both forms. The test fixture had guessed the unknown-app shape as `<app …><updatecheck status="noupdate"/></app>`, placed after the known app, which is why it passed; `npm run test-extensions` now uses the real response in the order that fails.
 - ~~**Tray clicks are lost when the worker is asleep**~~ FIXED 2026-09-25. Suspected from Rally for Onshape's dead clicks — wrongly, as it turned out: Rally's manifest declares no background worker at all, so those clicks had nowhere to go, in Chrome as well. The bug was real regardless, and the fixture below proves it. For an extension with no popup, `click()` in `src/extensions/manager.js` sent `chrome.action.onClicked` only to an already-running service worker, and Chrome stops an idle MV3 worker after ~30s, so later clicks logged `no running worker to receive a click` and did nothing. Bitwarden hid it because it has a popup. `click()` now wakes the worker with `startWorkerForScope`, as `emitToExtension()` already did. The in-worker shim holds a click that arrives before any `onClicked` listener for up to 5s, and fetches the active tab through the retrying `invoke()`, since a just-woken worker can call before its IPC handler is attached. An extension with neither a popup nor a worker logs that a click does nothing. `npm run smoke-extensions` covers it: once the action probe's worker has stopped, a click must produce a title from a new worker instance.
 
 ## Open questions
