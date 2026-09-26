@@ -328,6 +328,25 @@ be decided deliberately rather than slipped in with the download button.
 - ~~**An extension the store does not know steals the next one's update**~~ FIXED 2026-09-26, found in the Flatpak run. For an unknown id the store answers with a self-closing `<app appid=".." status="error-unknownApplication"/>`, and `parseUpdateResponse` read it as an opening tag, taking everything up to the next app's `</app>`. Installed extensions are checked in directory order, so the test CRX (`cgapcgjk…`) took Rally's version and download URL. Its row showed a bogus update and a Web Store link to a page that does not exist, the menu's update dot lit, and Rally's real updates would have gone unnoticed. Any sideloaded or delisted store-signed extension would do the same. It was never exploitable: "update" re-queries that id alone, which returns nothing, and a CRX must prove the expected id anyway. The parser now matches both forms. The test fixture had guessed the unknown-app shape as `<app …><updatecheck status="noupdate"/></app>`, placed after the known app, which is why it passed; `npm run test-extensions` now uses the real response in the order that fails.
 - ~~**Tray clicks are lost when the worker is asleep**~~ FIXED 2026-09-25. Suspected from Rally for Onshape's dead clicks — wrongly, as it turned out: Rally's manifest declares no background worker at all, so those clicks had nowhere to go, in Chrome as well. The bug was real regardless, and the fixture below proves it. For an extension with no popup, `click()` in `src/extensions/manager.js` sent `chrome.action.onClicked` only to an already-running service worker, and Chrome stops an idle MV3 worker after ~30s, so later clicks logged `no running worker to receive a click` and did nothing. Bitwarden hid it because it has a popup. `click()` now wakes the worker with `startWorkerForScope`, as `emitToExtension()` already did. The in-worker shim holds a click that arrives before any `onClicked` listener for up to 5s, and fetches the active tab through the retrying `invoke()`, since a just-woken worker can call before its IPC handler is attached. An extension with neither a popup nor a worker logs that a click does nothing. `npm run smoke-extensions` covers it: once the action probe's worker has stopped, a click must produce a title from a new worker instance.
 
+## Next release: removing a listed extension, and telling the user
+
+Chosen 2026-09-26 as the focus of the release after 0.2.0, prompted by asking the Drawing Comfort and Rally authors for their acknowledgment: if an author declines or later withdraws, ShapeShell needs a deliberate way to take an extension off users' machines.
+
+What happens today when an app update drops an entry from the list (`verifyInstalled` in `install.js`):
+
+- The installed copy is not loaded at the next launch. The reason, "No longer on the supported list", appears only on its row in the Manage window.
+- It is not converted to an unsupported extension, since the user never accepted that warning for it.
+- Its files and its `chrome.storage` data stay on disk until the user presses Remove.
+- **Nothing tells the user.** The tray icon just disappears.
+- The only way to deliver a removal is an app release, because the list ships inside the app.
+
+To decide:
+
+- **Why it was removed matters.** An author's request, a security problem (which must stop it running at once), and an extension that Onshape changes have broken may each warrant different handling.
+- **What becomes of the installed copy:** left disabled, removed with its data, or offered to keep as unsupported behind the usual warning.
+- **How the user is told:** a notice at launch saying what was removed, why, and what they can do, rather than a silent disappearance.
+- **Whether a removal needs to arrive faster than a release**, for example through a signed list fetched at launch. That would add a network dependency and a new thing to trust, so it needs a real reason.
+
 ## Open questions
 
 - **Drawing Comfort's pin.** It is 0BSD and changes often ("V2 Experimental"). We pin a tree hash at a reviewed commit, or ask the author about a store listing with a stable `key`.
