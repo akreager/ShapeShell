@@ -12,11 +12,15 @@ if [ ! -x resources/bridge/spacemouse-bridge ]; then
   bash scripts/fetch-bridge.sh
 fi
 
-# Under the VS Code snap, AppArmor's fusermount3 profile refuses to hand the FUSE fd to
-# a peer confined as snap.code.code, so flatpak-builder's rofiles-fuse step fails with
-# "Failure spawning rofiles-fuse". A normal terminal is unaffected, so only then disable
-# it. It merely guards hardlinked build files, and this build only copies prebuilt ones.
-if grep -q 'snap\.code\.code' /proc/self/attr/current 2>/dev/null; then
+# Two kinds of shell can't make FUSE mounts, so flatpak-builder's rofiles-fuse step fails
+# with "Failure spawning rofiles-fuse": one confined as snap.code.code (a VS Code snap
+# terminal), to which AppArmor won't let fusermount3 pass the FUSE fd, and one running
+# with no_new_privs (a Claude desktop app session, for one), where the setuid fusermount3
+# never becomes root and reports "mount failed: Operation not permitted". A normal
+# terminal is unaffected, so only then disable it. It merely guards hardlinked build
+# files, and this build only copies prebuilt ones.
+if grep -q 'snap\.code\.code' /proc/self/attr/current 2>/dev/null \
+    || grep -q -E '^NoNewPrivs:[[:space:]]+1$' /proc/self/status; then
   shim="$(mktemp -d)"
   trap 'rm -rf "$shim"' EXIT
   printf '#!/usr/bin/env bash\nexec %q --disable-rofiles-fuse "$@"\n' \

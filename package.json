@@ -17,6 +17,7 @@
     "test-extensions": "node scripts/test-extensions.js",
     "ext-survey": "bash scripts/ext-survey.sh",
     "smoke-launch": "bash scripts/smoke-launch.sh",
+    "smoke-bridge-reap": "bash scripts/smoke-bridge-reap.sh",
     "smoke-extensions": "bash scripts/run-node-script.sh scripts/smoke-extensions.js",
     "fix-sandbox": "bash scripts/fix-sandbox.sh",
     "fetch-bridge": "bash scripts/fetch-bridge.sh",
@@ -26,6 +27,8 @@
     "pack": "bash scripts/package.sh",
     "pack:dir": "bash scripts/package.sh --dir",
     "pack:flatpak": "bash scripts/package.sh --linux flatpak",
+    "pack:appimage": "bash scripts/package.sh --linux AppImage",
+    "release": "node scripts/release.js",
     "icons": "bash scripts/render-icons.sh"
   },
   "devDependencies": {
@@ -53,9 +56,15 @@
         ]
       }
     ],
+    "publish": null,
+    "afterPack": "scripts/after-pack.js",
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "linux": {
       "target": [
-        "flatpak"
+        "flatpak",
+        "AppImage"
       ],
       "category": "Graphics;Engineering",
       "icon": "build/icons",
@@ -70,7 +79,8 @@
       }
     },
     "appImage": {
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "executableArgs": []
     },
     "flatpak": {
       "runtime": "org.freedesktop.Platform",

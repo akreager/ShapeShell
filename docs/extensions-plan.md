@@ -331,7 +331,7 @@ be decided deliberately rather than slipped in with the download button.
 
 ## Next release: removing a listed extension, and telling the user
 
-Chosen 2026-09-26 as the focus of the release after 0.2.0, prompted by asking the Drawing Comfort and Rally authors for their acknowledgment: if an author declines or later withdraws, ShapeShell needs a deliberate way to take an extension off users' machines. Neither had answered when 0.2.0 shipped (see [Decisions](#decisions)), so this is also how a later objection would be handled.
+Chosen 2026-09-26 as the focus of the release after 0.2.0, prompted by asking the Drawing Comfort and Rally authors for their acknowledgment: if an author declines or later withdraws, ShapeShell needs a deliberate way to take an extension off users' machines. Neither had answered by 2026-10-31, when the owner decided to ship 0.2.0 without waiting (see [Decisions](#decisions)), so this is also how a later objection would be handled.
 
 What happens today when an app update drops an entry from the list (`verifyInstalled` in `install.js`):
 

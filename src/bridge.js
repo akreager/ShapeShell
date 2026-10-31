@@ -52,11 +52,14 @@ let startedAt = 0;
 // Linux does not kill child processes when their parent dies, so a crash (or SIGKILL)
 // leaves the bridge running and holding port 8181. Reap our own leftover before
 // spawning. The executable is checked before signalling, because a bare pid from a
-// previous boot may since have been reused by an unrelated process.
+// previous boot may since have been reused by an unrelated process. It is checked
+// against the path recorded at spawn, not today's: an AppImage mounts at a new
+// /tmp/.mount_* path on every launch, and its orphan keeps running from the old one.
 function reapStale(bin) {
-  let pid;
+  let pid, spawnedFrom;
   try {
-    pid = parseInt(fs.readFileSync(pidPath(), 'utf8').trim(), 10);
+    [pid, spawnedFrom] = fs.readFileSync(pidPath(), 'utf8').split('\n');
+    pid = parseInt(pid, 10);
   } catch {
     return;
   }
@@ -68,7 +71,7 @@ function reapStale(bin) {
   } catch {
     return; // not running
   }
-  if (path.resolve(exe) !== path.resolve(bin)) return;
+  if (path.resolve(exe) !== path.resolve(spawnedFrom || bin)) return;
 
   console.log(`[bridge] reaping orphaned bridge pid=${pid}`);
   try {
@@ -107,7 +110,7 @@ function start() {
   child.stdout.pipe(logStream);
   child.stderr.pipe(logStream);
   startedAt = Date.now();
-  try { fs.writeFileSync(pidPath(), String(child.pid)); } catch { /* best effort */ }
+  try { fs.writeFileSync(pidPath(), `${child.pid}\n${bin}\n`); } catch { /* best effort */ }
   console.log(`[bridge] started pid=${child.pid}, logging to ${logPath}`);
 
   child.on('exit', (code, signal) => {

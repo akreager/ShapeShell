@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# ShapeShell's AppImage launcher; scripts/after-pack.js puts it in place of the one
+# electron-builder generates. That one adds --no-sandbox whenever `unshare -Ur true`
+# fails, which on Ubuntu 24.04+ is every desktop launch, so the app would load a live
+# remote origin with Chromium's sandbox off and say nothing. This one never adds it:
+# when the sandbox can't start, it says why and exits. The environment below is
+# electron-builder's, unchanged.
+set -euo pipefail
+
+APPDIR="$(dirname -- "$(readlink -f -- "$0")")"
+export APPDIR
+
+# electron-builder's probe, used as a check instead of a fallback. Chromium's sandbox
+# needs a user namespace it can map itself into. Ubuntu 24.04+ grants that only to
+# programs an AppArmor profile approves, and the squashfs is nosuid, so the setuid
+# helper can't stand in. Without unshare nothing predicts the outcome, so Chromium is
+# left to decide. An explicit --no-sandbox is the user's own choice and passes through.
+check_sandbox=1
+for arg in "$@"; do
+  if [ "$arg" = --no-sandbox ]; then check_sandbox=0; fi
+done
+if [ "$check_sandbox" = 1 ] && command -v unshare >/dev/null \
+    && ! unshare --user --map-root-user true 2>/dev/null; then
+  message="ShapeShell can't start Chromium's sandbox on this system, and it doesn't run without it.
+
+This system lets only approved programs create the user namespaces the sandbox needs, as Ubuntu 24.04 and later do. To approve this copy, see the AppImage section of the README:
+https://github.com/akreager/ShapeShell#appimage-with-gear-lever
+
+The Flatpak needs no approval."
+  echo "$message" >&2
+  if command -v zenity >/dev/null; then
+    zenity --error --title=ShapeShell --width=480 --no-markup --text="$message" 2>/dev/null || true
+  elif command -v notify-send >/dev/null; then
+    notify-send --app-name=ShapeShell --urgency=critical "ShapeShell can't start" "$message" || true
+  fi
+  exit 1
+fi
+
+export PATH="${APPDIR}:${APPDIR}/usr/sbin${PATH:+:${PATH}}"
+export XDG_DATA_DIRS="${APPDIR}/usr/share/${XDG_DATA_DIRS:+:${XDG_DATA_DIRS}}:/usr/share/gnome:/usr/local/share/:/usr/share/"
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export GSETTINGS_SCHEMA_DIR="${APPDIR}/usr/share/glib-2.0/schemas${GSETTINGS_SCHEMA_DIR:+:${GSETTINGS_SCHEMA_DIR}}"
+
+exec "$APPDIR/shapeshell" "$@"

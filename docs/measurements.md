@@ -51,8 +51,30 @@ This comparison is why 0.1.0 shipped as a Flatpak only. The formats differ in be
 | **.deb** | on | yes | `sudo apt install ./…deb` |
 | **Flatpak** | on (via zypak) | yes | user-level, no sudo |
 
-The AppImage row was measured on a directly run AppImage built with electron-builder's defaults.
+The AppImage row was measured on a directly run AppImage built with electron-builder's defaults. It was re-measured when the AppImage came back for 0.2.0: see [AppImage](#appimage-2026-10-31).
 
 *.deb sandbox:* its postinst installs an AppArmor profile (`/etc/apparmor.d/shapeshell`) that grants the binary `userns`, so creating a namespace no longer transitions into the restrictive `unprivileged_userns` profile — the same fix Chrome's own `.deb` uses on 24.04+. Its desktop entry has no `--no-sandbox`.
 
 *.deb metadata:* the target refuses to build without `author.email` and `homepage`. `homepage` is now the GitHub repository, but `author.email` is still a **placeholder on the reserved `.invalid` TLD**; replace it before distributing a `.deb`.
+
+## AppImage (2026-10-31)
+
+The 0.2.0 AppImage, built by electron-builder 26.15.3 with its static runtime (`toolsets.appimage: "1.0.3"`), Electron 44.4.1. "Launched as the desktop does" means `systemd-run --user`, which starts it unconfined under the user's systemd manager, as a GNOME launch is. A shell inside the Claude desktop app would not do: it is confined as `claude-desktop (unconfined)`, which allows user namespaces, and it runs with `no_new_privs`, so the setuid `fusermount3` cannot mount the AppImage.
+
+| Check | Result |
+|---|---|
+| Runtime | `static-pie linked`, so no libfuse2 is needed. The default runtime `dlopen`s `libfuse.so.2`, which Ubuntu 26.04 does not install by default |
+| Squashfs | zstd. Gear Lever 4.6.2's own `7zz` extracts the desktop entry and icon from it |
+| Desktop entry | `io.github.akreager.ShapeShell.desktop`, `Exec=AppRun %U` with no `--no-sandbox`, `StartupWMClass=io.github.akreager.ShapeShell` |
+| `.upd_info` | a 1024-byte section, empty as built; `scripts/release.js` writes `gh-releases-zsync\|akreager\|ShapeShell\|latest\|ShapeShell-*-x86_64.AppImage.zsync` into it, and `readelf` reads it back |
+| `.zsync` | its `SHA-1` equals `sha1sum` of the AppImage, and its `URL` is the versioned file in the release |
+| Gear Lever's matching | its GitHub updater's logic (`fetch_target_asset`), replayed on the release's asset names, picks the `.zsync` and then the AppImage beside it |
+| Sandbox under electron-builder's launcher, launched as the desktop does | **off**. AppRun's `unshare -Ur true` probe fails with `write failed /proc/self/uid_map: Operation not permitted`, so AppRun adds `--no-sandbox`, and every renderer shows `Seccomp: 0` |
+| Bitwarden under electron-builder's launcher, launched as the desktop does | **does not start**. Its worker throws `Cannot read properties of undefined (reading 'onCommitted')`, and no `worker ready` line is logged, so ShapeShell's service-worker shim never ran |
+| The same files from a shell that may create user namespaces | sandbox on (`Seccomp: 2`), and `worker ready … webNavigation`: the shim runs and Bitwarden starts |
+| ShapeShell's launcher (`build/AppRun`), launched as the desktop does, no AppArmor profile | **refuses to start**. It runs unconfined without `no_new_privs`, its probe fails, and zenity shows why; no Electron process starts. Closing the dialog exits 1, and the runtime unmounts and exits |
+| ShapeShell's launcher from a shell that may create user namespaces | **starts sandboxed**: renderers, GPU process and broker at `Seccomp: 2`, each renderer in its own user, PID and network namespaces, and no process carries `--no-sandbox`. The network service runs with `--service-sandbox-type=none`, which Electron chooses; ShapeShell sets no switch for it. Quitting stops the bridge and frees 8181 |
+| Bridge | runs from `/tmp/.mount_ShapeS…/resources/bridge`, binds 8181 and connects to spacenavd |
+| Orphaned bridge | after a SIGKILL of the main process (under `KillMode=process`, which leaves the rest running as a GNOME app scope does), the bridge survives, keeps the old mount alive and holds 8181. The next launch could not reap it, since its executable path differed, and looped on `bind: address already in use`. Fixed by recording the spawn path in the pidfile; `npm run smoke-bridge-reap` covers it, and its first case fails against the old code |
+
+Not separated: whether `--no-sandbox` alone stops the shim. The two Bitwarden runs also differ in mount path and launch context. ShapeShell's launcher never runs unsandboxed, so this no longer affects a release. Not tested: the AppImage with its AppArmor profile (loading one needs sudo), Stream Deck page switching, and Gear Lever's install and update flow end to end, which needs a published release.
