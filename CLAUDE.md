@@ -6,6 +6,8 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 
 **Status: all seven milestones complete. Flatpak is the only supported format.** Hardware WebGL verified, custom window chrome, and live 6-DOF SpaceMouse navigation driving the Onshape viewport — see [Milestone 1 results](#milestone-1-results) and [Bridge integration](#bridge-integration). Two of the seven needed no work at all: Onshape dropped its platform sniff (4), and StreamController already does the Stream Deck job against ShapeShell's `wm_class` (7) — see [docs/streamdeck.md](docs/streamdeck.md).
 
+**Extension support is complete on `feature/extensions`, for release as 0.2.0, and deliberately not merged yet**: the owner is asking the authors of Drawing Comfort and Rally for Onshape for their acknowledgment first (2026-09-26), so do not merge to or push `main` until they have answered. It adds Chrome extensions from a shipped supported list (Bitwarden, Drawing Comfort and Rally for Onshape), a toolbar tray, and popups. All phases are done: the tray, action popups, a window and tab model for extensions that Electron does not provide, the install pipeline, and the **Manage Extensions** window (menu: Manage Extensions…). That window downloads supported extensions itself — store extensions track their newest release, verified by signature and a permission ceiling; Drawing Comfort comes from a pinned GitHub commit — and installs anything else from a `.crx` or folder only after a "here be dragons" warning. Updates are checked at launch and never installed automatically; an available one lights a dot on the menu item. Bitwarden works end to end — login, 2FA, unlock and autofill — verified on this machine. Drawing Comfort works in a real drawing, including its content scripts in the `production-drawing-*` iframe. A tray click on an extension with no popup now wakes its sleeping service worker, as Chrome does. Phase 5 verified all of it in the installed 0.2.0 Flatpak (2026-09-26) with no new finish-args: installs, updates and removal work inside the sandbox, the `.crx`/folder choosers and link opening go through xdg-desktop-portal, and extensions keep their ids and storage across restarts under `~/.var/app/`. `SHAPESHELL_DEV_EXTENSIONS` still side-loads from source for development. The plan and all measured results live in [docs/extensions-plan.md](docs/extensions-plan.md); `npm run test-extensions` covers the CRX, zip, installer and downloader code (`TEST_NETWORK=1` adds live store and GitHub downloads), `npm run smoke-extensions` is the tray/popup/API/Manage-window regression test (`SMOKE_NETWORK=1` adds a real one-click install), `npm run smoke-launch` proves `npm start` still puts a window on screen, and `npm run ext-survey` re-measures Electron's API gaps.
+
 **Naming (2026-09-19).** Renamed from "Onshape Appliance" to **ShapeShell**, app ID `io.github.akreager.ShapeShell`, ahead of a public release on GitHub (`akreager/ShapeShell`). The old name and Onshape's own logo as the icon were trademark risks and would be rejected by Flathub; `com.allen.*` also implied a domain the owner doesn't control. The app ID determines where user data lives (`~/.var/app/<id>/` in Flatpak, `~/.config/ShapeShell/` from source), so it must not change again after people install it. The icon is an original isometric cube with RGB faces (`build/icon.svg`, rasterised by `npm run icons`); it replaced Onshape's logo, which remains in this repo's earlier git history — one reason the public GitHub repo starts from a fresh single commit. The SVG carries an Anthropic-signed C2PA provenance manifest (no personal data); editing the SVG invalidates that signature.
 
 ## Locked decisions — do not re-litigate
@@ -26,13 +28,20 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 ShapeShell/
 ├── src/
 │   ├── main.js              # Electron main process
-│   ├── chrome/              # toolbar.html, popover.html, preload.js
+│   ├── chrome/              # toolbar.html, popover.html, preload.js,
+│   │                        #   manage.html + manage-preload.js (Manage Extensions window)
+│   ├── extensions/          # manager.js (loading + chrome.action state), api-host.js
+│   │                        #   (tabs/windows/webNavigation), popup.js (action popup host),
+│   │                        #   preload.js (in-extension shim), install.js + allowlist.js
+│   │                        #   + allowlist.json + crx.js + zip.js (install pipeline),
+│   │                        #   updates.js (store update check + downloads)
 │   ├── bridge.js            # spawns/stops the bridge, pins its TLS cert
 │   └── window-state.js      # window bounds persistence
 ├── resources/
 │   └── bridge/               # gitignored; built by scripts/fetch-bridge.sh:
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
-├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox
+├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
+│                             #   ext-survey, smoke-extensions, smoke-launch (+ fixtures/)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
 ├── docs/                     # streamdeck.md (Stream Deck setup);
 │   └── evidence/             #   milestone 1 GPU results, kept as a record
@@ -46,6 +55,7 @@ ShapeShell/
 - `session.setCertificateVerifyProc` on the `persist:onshape` session — accept only the bridge's own generated leaf certificate, and only for host `127.51.68.120`; everything else returns -3 to defer to Chromium.
 - No CDP debugger, and no platform spoof — Onshape dropped its `navigator.platform` gate. Kept for reference if CDP is ever needed: `Page.enable` **hangs forever** if sent to a webContents that has never loaded a document, so attach only after something has loaded; and opening DevTools on a webContents detaches any debugger attached to it.
 - Single-instance lock, custom app icon, `StartupWMClass` set in the `.desktop` file (needed for WM / Stream Deck focus-detection).
+- **`require.main === module` is always false here** — in the main process `require.main` is Electron's own internal module, not the entry file. `main()` is therefore guarded by `SHAPESHELL_TEST_HARNESS`, which only `scripts/smoke-extensions.js` sets. Getting this wrong starts the app with no window and no error at all; `npm run smoke-launch` is the regression test.
 
 ### Window chrome
 
@@ -67,6 +77,10 @@ Measured facts that the implementation depends on:
 - **`WebContentsView` does not auto-resize.** Lay out on `win.contentView.on('bounds-changed')`, which always carries fresh bounds; `win.on('resize')` can fire stale on Wayland and is only a backstop.
 - **`BaseWindow` has no `ready-to-show`** — that is BrowserWindow-only. Show on the toolbar's `did-finish-load`.
 - **Clicking the toolbar steals key focus from the content view and does not return it.** Every toolbar action must call `contentView.webContents.focus()` or Onshape stops receiving keystrokes.
+- **Chromium deletes `_metadata/` from any unpacked extension it loads.** Store CRXs ship one, so an installer that writes it gets a tree that changes on first load — which silently failed the "changed on disk" check on every later launch. The installer skips it.
+- **An unpacked extension's id is derived from its path**, and `chrome.storage` is keyed by the id. Installs therefore update in place at a fixed directory; a per-version path wipes the extension's data on every update.
+- **Installing or removing an extension does not reach Onshape pages already open.** Content scripts are injected as a page loads, so the change applies only after a reload — Chrome behaves the same. The Manage window says so; don't mistake it for an extension failing under Electron, which is how Rally for Onshape first looked.
+- **A file dialog cannot be both a file and a folder chooser.** On Linux and Windows, `properties: ['openFile','openDirectory']` silently yields a **folder-only** chooser: files are unselectable and "Open" returns whichever folder is showing. It fails as a wrong-but-plausible path rather than an error, so the caller blames whatever it does with the result — here, the extension allowlist looked like it was rejecting a valid build. Offer two separate actions.
 - **Never use `role:` menu items.** They carry baked-in accelerators (`Ctrl+R`, `F11`, `Ctrl+Q`, `Ctrl+Shift+I`) — exactly the keys deliberately left to Onshape — and they silently no-op under a `BaseWindow` host. A popped-up menu registers no accelerators; `registerAccelerator: false` makes that explicit.
 - **`app.setDesktopName()` is the only thing that sets the Wayland `app_id`.** `app.setName()` and `--class` are ignored under Ozone/Wayland. Mutter copies `app_id` into `wm_class`, so this line is also what StreamController matches on — changing it breaks both `StartupWMClass` and Stream Deck page switching. See [docs/streamdeck.md](docs/streamdeck.md).
 - **Switch views with `setVisible()`, never `removeChildView()` + `addChildView()`** — a removed-then-readded view stays `hidden` at 0fps. Relevant if tabs ever land.
@@ -145,7 +159,7 @@ Verified on built packages: the bundled bridge is used, not the repo copy (`read
 
 *.deb metadata:* `author.email` and `homepage` are **placeholders on the reserved `.invalid` TLD** — the `.deb` target refuses to build without them. Replace before distributing.
 
-**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, and read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated). It was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-84//1.4` — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
+**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, and read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated). It was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (2026-09-26; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
 
 **Flatpak — verified end to end (2026-09-18)**, installed with `flatpak install --user --bundle`:
 
@@ -159,9 +173,11 @@ Verified on built packages: the bundled bridge is used, not the repo copy (`read
 | Home directory access | none |
 | Desktop integration | `.desktop` and all eight icon sizes exported to `~/.local/share/flatpak/exports` |
 
-To check sandbox status, read `Seccomp:` from `/proc/<pid>/status` for the renderer processes (2 = active) — don't grep command lines for `--no-sandbox`, which self-matches the shell doing the grepping.
+To check sandbox status, read `Seccomp:` from `/proc/<pid>/status` for the renderer processes (2 = active) — don't grep command lines for `--no-sandbox`, which self-matches the shell doing the grepping. Zypak rewrites each child's command line into one space-joined string, so find renderers by matching `--type=renderer` in the whole of `/proc/<pid>/cmdline`, not by splitting it on NUL; split, it finds no renderers and a check passes vacuously.
 
-**Not yet verified in Flatpak:** saving an export. With no `--filesystem=home`, saves must go through the xdg-desktop-portal FileChooser. The Flatpak also has its own profile under `~/.var/app/io.github.akreager.ShapeShell/`, so it needs its own sign-in.
+**`flatpak run --env=XDG_CONFIG_HOME=…` does not give a throwaway profile.** Flatpak sets the XDG directories after applying `--env`, so the app still runs on its real profile under `~/.var/app/`. Measured 2026-09-26, when a test meant for a scratch profile installed extensions into the real one.
+
+**Saving an export works in the Flatpak** (verified 2026-09-26). With no `--filesystem=home`, Chromium's save dialog goes through the xdg-desktop-portal `FileChooser.SaveFile` call, and the file lands where the user chose. Electron titles that dialog with the download's URL, which for an export is an unreadable `blob:https://cad.onshape.com/…` address, so `titleSaveDialogs()` in `main.js` titles it "Save File" (verified on the portal call, 2026-09-26). The Flatpak also has its own profile under `~/.var/app/io.github.akreager.ShapeShell/`, so it needs its own sign-in, and its own extension installs.
 
 **Build gotchas, both VS Code-snap specific:**
 - Any `flatpak` command run *without* `env-repair` uses the snap-leaked `XDG_DATA_HOME` and installs into `~/snap/code/<rev>/.local/share/flatpak` — invisible to the desktop, and deleted when snap garbage-collects that revision. This happened once (3GB of runtimes, moved into place afterwards). Always source `scripts/env-repair.sh` first; note the snap revision changes when VS Code auto-updates.
@@ -264,6 +280,8 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] ~~Loopback alias survives a reboot~~ — moot; no alias is needed on Linux
 - [x] ~~AppImage runs on a clean VM~~ — moot; AppImage is unsupported
 - [x] Flatpak sandbox: bridge binds `127.51.68.120:8181` and Onshape reaches it (200 from the page)
+- [x] Flatpak: saving an export goes through the portal and lands where chosen
+- [x] Flatpak: extensions install, load and persist, and the unsupported-install choosers are the portal's — no new finish-args (see [docs/extensions-plan.md](docs/extensions-plan.md#phase-5-results-flatpak))
 - [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof

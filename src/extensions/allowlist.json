@@ -1,0 +1,106 @@
+{
+  "comment": [
+    "The supported extensions: what the Manage Extensions window offers, and the policy each",
+    "one is held to. It ships inside the app and is not user-editable. Anything not listed can",
+    "still be installed from the window's footer, behind a warning, as an unsupported extension.",
+    "",
+    "Two kinds of entry, by where the extension comes from:",
+    "  webstore  `id` set. Installs and updates to the NEWEST store release. The CRX signature",
+    "            must prove this id; there is deliberately no byte pin (decided 2026-09-24).",
+    "  archive   `archive` set: a GitHub repo pinned to one reviewed commit. An unpacked build",
+    "            is unsigned, so it is pinned by the hash of its files (see allowlist.js",
+    "            hashTree). `treeSha256` lists every build still accepted at load, so an app",
+    "            update that moves the pin does not unload the build a user already has;",
+    "            `archive.treeSha256` is the one offered for install.",
+    "",
+    "`source` is the page the window links to. `minVersion` is a floor.",
+    "permissions, optionalPermissions, hostPermissions and contentScriptMatches are the",
+    "maximum the manifest may ask for. A build asking for anything else is refused, and an",
+    "update that does so leaves the installed version in place. Optional permissions are listed",
+    "only so they can be recognised: ShapeShell always refuses chrome.permissions.request."
+  ],
+  "version": 2,
+  "extensions": [
+    {
+      "id": "nngceckbapebfimnlniiiahkandclblb",
+      "slug": "bitwarden",
+      "name": "Bitwarden Password Manager",
+      "source": "https://chromewebstore.google.com/detail/nngceckbapebfimnlniiiahkandclblb",
+      "reviewed": "2026-09-20, version 2026.8.0; tracks the newest store release since 2026-09-24",
+      "notes": "Broad host access is inherent to a password manager: it fills forms on any site, and Onshape sign-in passes through other hosts. Verified working in ShapeShell: login, 2FA, unlock and autofill.",
+      "minVersion": "2026.8.0",
+      "permissions": [
+        "activeTab",
+        "alarms",
+        "clipboardRead",
+        "clipboardWrite",
+        "contextMenus",
+        "idle",
+        "offscreen",
+        "scripting",
+        "sidePanel",
+        "storage",
+        "tabs",
+        "unlimitedStorage",
+        "webNavigation",
+        "webRequest",
+        "webRequestAuthProvider",
+        "notifications"
+      ],
+      "optionalPermissions": [
+        "nativeMessaging",
+        "privacy"
+      ],
+      "hostPermissions": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "contentScriptMatches": [
+        "*://*/*",
+        "file:///*"
+      ]
+    },
+    {
+      "id": null,
+      "slug": "onshape-drawing-comfort",
+      "name": "Onshape Drawing Comfort",
+      "source": "https://github.com/SamDomiono/Onshape-Drawing-Comfort-Dark-Mode",
+      "archive": {
+        "repo": "SamDomiono/Onshape-Drawing-Comfort-Dark-Mode",
+        "commit": "8bda24491f6b3a46a6b4dbc489908eb00027e19c",
+        "version": "0.2.0",
+        "treeSha256": "ae86fd333e85e798ab3ebe90e33fe4103bbfa287e3cb6e6fd4d70102cda3ae3f"
+      },
+      "reviewed": "2026-09-20, commit 8bda244, version 0.2.0",
+      "notes": "GitHub only and 0BSD licensed, so it has no key and no stable extension id; it is pinned by the hash of its files, and installed from GitHub's archive of the reviewed commit (verified 2026-09-24 to hash identically to a clone). Dark-mode palettes for the drawing editor. Storage only, and scoped to onshape.com.",
+      "treeSha256": [
+        "ae86fd333e85e798ab3ebe90e33fe4103bbfa287e3cb6e6fd4d70102cda3ae3f"
+      ],
+      "permissions": [
+        "storage"
+      ],
+      "optionalPermissions": [],
+      "hostPermissions": [],
+      "contentScriptMatches": [
+        "https://*.onshape.com/*"
+      ]
+    },
+    {
+      "id": "hanbmgaepnkkmmgafdpfocnjhfccckoh",
+      "slug": "rally-for-onshape",
+      "name": "Rally for Onshape",
+      "source": "https://chromewebstore.google.com/detail/hanbmgaepnkkmmgafdpfocnjhfccckoh",
+      "reviewed": "2026-09-26, version 1.2.29; tracks the newest store release",
+      "notes": "MIT licensed, source at github.com/RileyDavidson-Evans/Rally-for-Onshape. The 1.2.29 store build was verified byte-identical to the author's CI-built GitHub release of tag v1.2.29, apart from the store's update_url. Touch and productivity overlays for Onshape: floating toolbar, number pad, context actions, canvas backgrounds. Storage only, and scoped to onshape.com. Verified working in ShapeShell 2026-09-26 in a live Part Studio: theme, page bridge and floating toolbar. It has no background worker and no popup, so its toolbar icon does nothing when clicked, as in Chrome; its settings live inside the Onshape page. It injects a page-world script (onshape-page-bridge.js) that drives Onshape's own Angular services, loads the Poppins font from Google Fonts, and loads Unsplash images only if a canvas background preset is chosen. It makes no other network requests and uses no eval. Its Ctrl+Shift+R command is inert here: ShapeShell registers no extension shortcuts.",
+      "minVersion": "1.2.29",
+      "permissions": [
+        "storage"
+      ],
+      "optionalPermissions": [],
+      "hostPermissions": [],
+      "contentScriptMatches": [
+        "https://*.onshape.com/*"
+      ]
+    }
+  ]
+}
