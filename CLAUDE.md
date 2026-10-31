@@ -2,9 +2,9 @@
 
 Chrome-less Electron shell for cad.onshape.com with a live 6-DOF SpaceMouse bridge baked in (no manual bridge process, no manual cert import, no Tampermonkey), distributed as a Flatpak, with Stream Deck page switching via StreamController.
 
-Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the condensed working reference — read the handoff for the "why" behind anything below.
+Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the condensed working reference — read the handoff for the "why" behind anything below. Measured evidence (the tables, numbers and dates behind the conclusions here) is in [docs/measurements.md](docs/measurements.md).
 
-**Status: all seven milestones complete. Flatpak is the only supported format.** Hardware WebGL verified, custom window chrome, and live 6-DOF SpaceMouse navigation driving the Onshape viewport — see [Milestone 1 results](#milestone-1-results) and [Bridge integration](#bridge-integration). Two of the seven needed no work at all: Onshape dropped its platform sniff (4), and StreamController already does the Stream Deck job against ShapeShell's `wm_class` (7) — see [docs/streamdeck.md](docs/streamdeck.md).
+**Status: all eight milestones complete. 0.1.0 shipped 2026-09-19; 0.2.0 is merged to `main` and being prepared for release. Flatpak is the only supported format.** Hardware WebGL verified, custom window chrome, and live 6-DOF SpaceMouse navigation driving the Onshape viewport — see [GPU, sandbox and environment](#gpu-sandbox-and-environment) and [Bridge integration](#bridge-integration). Two of the milestones needed no work at all: Onshape dropped its platform sniff (4), and StreamController already does the Stream Deck job against ShapeShell's `wm_class` (7) — see [docs/streamdeck.md](docs/streamdeck.md).
 
 **Extensions: merged to `main` for 0.2.0 (2026-10-31).** The plan and every measured result are in [docs/extensions-plan.md](docs/extensions-plan.md).
 
@@ -47,10 +47,12 @@ ShapeShell/
 │   └── bridge/               # gitignored; built by scripts/fetch-bridge.sh:
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
-│                             #   ext-survey, smoke-extensions, smoke-launch (+ fixtures/)
+│                             #   render-icons, ext-survey, test-extensions, smoke-extensions,
+│                             #   smoke-launch, run-node-script (+ fixtures/)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
-├── docs/                     # streamdeck.md (Stream Deck setup);
-│   └── evidence/             #   milestone 1 GPU results, kept as a record
+├── docs/                     # extensions-plan.md, measurements.md (measured evidence),
+│   │                         #   streamdeck.md (Stream Deck setup)
+│   └── evidence/             #   milestone 1 GPU results as JSON
 └── package.json              # electron-builder config; the Flatpak manifest is generated from its `build.flatpak` block
 ```
 
@@ -141,21 +143,13 @@ A real fix for the runaway needs two changes together: `repeat-interval = 250` i
 
 `npm run pack` builds the Flatpak into `dist/` (`npm run pack:dir` for a fast unpacked build). `scripts/package.sh` builds the bridge first if `resources/bridge/` is missing, since it is gitignored and a clean checkout would otherwise silently ship a package with no SpaceMouse support.
 
-Verified on built packages: the bundled bridge is used, not the repo copy (`readlink /proc/<pid>/exe` resolved inside the package), it binds 8181, the `.desktop` file is named `io.github.akreager.ShapeShell.desktop` with a matching `StartupWMClass`, and the icon ships. The AppImage and `.deb` findings below come from before the Flatpak-only decision and are kept as the reason for it.
+Verified on built packages: the bundled bridge is used, not the repo copy (`readlink /proc/<pid>/exe` resolved inside the package), it binds 8181, the `.desktop` file is named `io.github.akreager.ShapeShell.desktop` with a matching `StartupWMClass`, and the icon ships.
 
 `desktopName` is a **root-level** package.json field, not a `linux` option — `linux.syncDesktopName: true` reads it from there and names the `.desktop` file to match `app.setDesktopName()` in main.js, which is what links running windows to the entry and its icon. Without it electron-builder warns and window association breaks.
 
-**Format comparison on Ubuntu 26.04 — measured, not assumed.** The formats differ in behaviour, not just packaging:
-
-| | Chromium sandbox | Dock icon / app-grid launcher | Install |
-|---|---|---|---|
-| **AppImage** | **OFF** | no — not integrated | none (needs libfuse2) |
-| **.deb** | on | yes | `sudo apt install ./…deb` |
-| **Flatpak** | on (via zypak) | yes | user-level, no sudo |
+**Formats behave differently, not just package differently.** The [2026-09-19 comparison](docs/measurements.md#formats-compared-2026-09-19) found the Chromium sandbox on in the Flatpak (via zypak) and the `.deb` (its postinst installs an AppArmor profile granting `userns`, as Chrome's own `.deb` does), and off in an AppImage. That is why 0.1.0 shipped as a Flatpak only. What still constrains the build:
 
 *AppImage sandbox:* electron-builder's `AppRun` probes `unshare -Ur true` and silently adds `--no-sandbox` if it fails, and on Ubuntu 24.04+ it always fails — the kernel audit log for a real launch shows the probe denied `sys_admin` by the `unprivileged_userns` profile. The desktop entry additionally hardcodes `Exec=AppRun --no-sandbox`. So an AppImage runs unsandboxed **however** it is launched, and nothing in its output says so. The squashfs is `nosuid`, so the setuid helper can't rescue it either.
-
-*.deb sandbox:* its postinst installs an AppArmor profile (`/etc/apparmor.d/shapeshell`) that grants the binary `userns`, so creating a namespace no longer transitions into the restrictive `unprivileged_userns` profile — the same fix Chrome's own `.deb` uses on 24.04+. Its desktop entry has no `--no-sandbox`.
 
 *Dock icon:* on GNOME Wayland the icon comes **only** from an installed `.desktop` file whose name matches the window's app_id. Mutter offers no per-window icon protocol (no `xdg_toplevel_icon_manager_v1` in the registry) and Electron sends none, so setting `icon` on the window does nothing here. A directly-run AppImage installs no desktop file, hence the generic gear. `.deb` and Flatpak both install one.
 
@@ -163,21 +157,9 @@ Verified on built packages: the bundled bridge is used, not the repo copy (`read
 
 *AppImage also needs libfuse2*, which Ubuntu 26.04 does not ship (`sudo apt install libfuse2t64`, or `--appimage-extract-and-run`).
 
-*.deb metadata:* `author.email` and `homepage` are **placeholders on the reserved `.invalid` TLD** — the `.deb` target refuses to build without them. Replace before distributing.
+**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, and read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated). It was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (re-checked 2026-10-31 and still current; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
 
-**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, and read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated). It was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (2026-09-26; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
-
-**Flatpak — verified end to end (2026-09-18)**, installed with `flatpak install --user --bundle`:
-
-| Check | Result |
-|---|---|
-| Hardware WebGL inside the sandbox | `ANGLE (NVIDIA … GTX 1660, OpenGL ES 3.2)`, maxTex 32768 — milestone 1's criterion holds |
-| Chromium sandbox | **on**: every renderer/GPU/utility/zygote/broker runs with `seccomp=2` (seccomp-bpf filter active) and no `--no-sandbox`; zypak supplies `bwrap` zygotes |
-| X11 exposure | none under Wayland — `DISPLAY` unset, no `/tmp/.X11-unix` in the sandbox. Flatpak lists `x11` in metadata whenever `fallback-x11` is declared, then withholds it at runtime; that entry is not a hole |
-| Bridge | bundled binary runs from `/app/lib/…/resources/bridge`, binds 8181, and receives `-config ~/.config/spacemouse-bridge/config.json`, so host calibration applies |
-| Cert pinning from the page | `200 OK` |
-| Home directory access | none |
-| Desktop integration | `.desktop` and all eight icon sizes exported to `~/.local/share/flatpak/exports` |
+**The Flatpak is verified end to end** ([2026-09-18 for 0.1.0](docs/measurements.md#flatpak-end-to-end-2026-09-18), [2026-09-26 for 0.2.0's extensions](docs/extensions-plan.md#phase-5-results-flatpak)): hardware WebGL inside the sandbox, Chromium's sandbox on, no X11 under Wayland, no home directory access, the bundled bridge binding 8181 with host calibration applied, cert pinning answering 200 from the page, and the desktop file and icons exported. Flatpak lists `x11` in the metadata whenever `fallback-x11` is declared, then withholds it at runtime under Wayland, so that entry is not a hole.
 
 To check sandbox status, read `Seccomp:` from `/proc/<pid>/status` for the renderer processes (2 = active) — don't grep command lines for `--no-sandbox`, which self-matches the shell doing the grepping. Zypak rewrites each child's command line into one space-joined string, so find renderers by matching `--type=renderer` in the whole of `/proc/<pid>/cmdline`, not by splitting it on NUL; split, it finds no renderers and a check passes vacuously.
 
@@ -221,32 +203,20 @@ The one fact that constrains this repo: **the window title is the constant `Shap
 
 Reordered 2026-09-17: packaging moved ahead of the Stream Deck work, which was a nice-to-have with its own lifecycle, whereas packaging is what makes the app installable and is the last hard requirement.
 
-1. ~~**Scaffold**~~ — DONE. Bare Electron app on cad.onshape.com with hardware WebGL confirmed. See [Milestone 1 results](#milestone-1-results).
+1. ~~**Scaffold**~~ — DONE. Bare Electron app on cad.onshape.com with hardware WebGL confirmed. See [GPU, sandbox and environment](#gpu-sandbox-and-environment).
 2. ~~**Bridge spawn**~~ — DONE. Built into `resources/bridge/` by `npm run fetch-bridge`, spawned and killed around the app lifecycle, supervised on unexpected exit. No loopback alias was needed.
 3. ~~**Loopback + cert automation**~~ — DONE, reduced to just `setCertificateVerifyProc` pinned to the bridge's own leaf; no loopback work was needed at all.
 4. ~~**Platform spoof**~~ — DONE by deletion. Onshape dropped its `navigator.platform` gate, so no CDP injection exists. Live 6-DOF motion confirmed driving the Onshape viewport.
 5. ~~**Packaging**~~ — DONE. Flatpak only; released as v0.1.0 on GitHub (2026-09-19). See [Packaging](#packaging-milestone-5).
 6. ~~**Polish**~~ — DONE. Original icon, `.desktop` entry whose `StartupWMClass` matches `app.setDesktopName`.
 7. ~~**Stream Deck daemon**~~ — DONE by deletion (2026-09-22). StreamController does the whole job, including the auto-switch-on-focus that was only a stretch goal here, so no daemon, udev rule or shortcut map was written. Configured against ShapeShell's `wm_class` and verified on the Stream Deck MK.2 (`0fd9:0080`). See [docs/streamdeck.md](docs/streamdeck.md).
+8. ~~**Extensions**~~ — DONE (added 2026-09-19, after the original seven; merged 2026-10-31 for 0.2.0). Chrome extensions from a supported list, with a toolbar tray, popups and the Manage Extensions window; nothing is installed by default. See [docs/extensions-plan.md](docs/extensions-plan.md).
 
-## Milestone 1 results
+## GPU, sandbox and environment
 
-Verified 2026-09-15 on Electron 44.4.1 (Chromium 152.0.7977.78, Node 24.21.0), native Wayland, **zero Chromium switches**:
+Hardware WebGL works with **zero Chromium switches** on Electron 44.4.1 under native Wayland (milestone 1, 2026-09-15): ANGLE on the GTX 1660, WebGL2 with a 32768 max texture size, vsync-locked 16.7ms frames, and Onshape's own `/check` page passes every row. The numbers are in [docs/measurements.md](docs/measurements.md#milestone-1-hardware-webgl-2026-09-15) and the raw JSON in `docs/evidence/`. Re-run the gate with `npm run gpu-check`; its `--disable-gpu` negative control must fail.
 
-| Check | Result |
-|---|---|
-| WebGL renderer (synthetic + real cad.onshape.com) | `ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 1660/PCIe/SSE2, OpenGL ES 3.2)` |
-| `getGPUFeatureStatus()` | `webgl: enabled`, `gpu_compositing: enabled`, `rasterization: enabled`, `opengl: enabled_on` |
-| Context / max texture size | WebGL2, 32768 |
-| Frame pacing | `medianFrameMs` 16.7 (= 59.9 fps, vsync-locked) |
-| Onshape browser detection | Accepts the default Electron UA — no unsupported-browser warning, sign-in page renders |
-| Negative control (`--disable-gpu`) | Correctly FAILS the gate |
-
-Evidence JSON lives in `docs/evidence/`. Run the gate with `npm run gpu-check`.
-
-**Confirmed in real use (2026-09-16):** sign-in including 2FA works; Onshape's own compatibility check at `/check` passes every row — Browser classified as *Chrome*, Core WebGL + float textures + float buffer blending + float framebuffer rendering + anisotropic filtering + 32-bit indices + high-precision fragment shaders all ✓, GL renderer `ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 1660/PCIe/SSE2, OpenGL ES 3.2)`, 834.7M triangles/sec, 621.5M lines/sec, **WebSocket connection ✓** (the transport milestone 4's SpaceMouse bridge needs). Documents load at browser speed. Export works, and prompts for a save location — arguably better than the browser.
-
-The UA carries the productName (`ShapeShell/<version>`; it was `OnshapeAppliance/0.1.0` when this was measured) and Onshape still classifies it as Chrome, confirming the naming constraint: productName must never contain `edge`, `chromium` or `opr`.
+Onshape classifies the default Electron UA as Chrome. The UA carries the productName (`ShapeShell/<version>`), so productName must never contain `edge`, `chromium` or `opr`.
 
 `vulkan: disabled_off` is expected and fine — the Wayland ozone backend refuses Vulkan and falls back to GL.
 
@@ -258,7 +228,7 @@ Chromium's namespace sandbox needs `CAP_SYS_ADMIN` inside a fresh user namespace
 
 Never use `--no-sandbox` to dodge this: the app loads a live remote origin.
 
-**Caveat on the milestone 1 evidence below:** it was captured from a shell confined by `snap.code.code` in *complain* mode, which permits `userns_create` and so never transitions into `unprivileged_userns`. The GPU findings are unaffected, but that environment masked this sandbox requirement — verify sandbox-related behavior from an ordinary unconfined terminal, not a VS Code one.
+**Caveat on the milestone 1 evidence:** it was captured from a shell confined by `snap.code.code` in *complain* mode, which permits `userns_create` and so never transitions into `unprivileged_userns`. The GPU findings are unaffected, but that environment masked this sandbox requirement — verify sandbox-related behavior from an ordinary unconfined terminal, not a VS Code one.
 
 ### Two environment landmines (both VS Code snap leaks)
 
