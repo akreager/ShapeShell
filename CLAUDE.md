@@ -52,7 +52,7 @@ ShapeShell/
 │                             #   run-node-script (+ fixtures/)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png, AppRun (the AppImage launcher)
 ├── docs/                     # extensions-plan.md, measurements.md (measured evidence),
-│   │                         #   streamdeck.md (Stream Deck setup)
+│   │                         #   streamdeck.md (Stream Deck setup), backlog.md (unscheduled work)
 │   ├── evidence/             #   milestone 1 GPU results as JSON
 │   └── releases/             #   v<version>.md, the notes npm run release publishes
 └── package.json              # electron-builder config; the Flatpak manifest is generated from its `build.flatpak` block
@@ -232,6 +232,8 @@ Reordered 2026-09-17: packaging moved ahead of the Stream Deck work, which was a
 6. ~~**Polish**~~ — DONE. Original icon, `.desktop` entry whose `StartupWMClass` matches `app.setDesktopName`.
 7. ~~**Stream Deck daemon**~~ — DONE by deletion (2026-09-22). StreamController does the whole job, including the auto-switch-on-focus that was only a stretch goal here, so no daemon, udev rule or shortcut map was written. Configured against ShapeShell's `wm_class` and verified on the Stream Deck MK.2 (`0fd9:0080`). See [docs/streamdeck.md](docs/streamdeck.md).
 8. ~~**Extensions**~~ — DONE (added 2026-09-19, after the original seven; merged 2026-10-31 for 0.2.0). Chrome extensions from a supported list, with a toolbar tray, popups and the Manage Extensions window; nothing is installed by default. See [docs/extensions-plan.md](docs/extensions-plan.md).
+
+Unscheduled work, so far a SpaceMouse settings panel, is in [docs/backlog.md](docs/backlog.md).
 
 ## GPU, sandbox and environment
 

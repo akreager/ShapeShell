@@ -177,4 +177,5 @@ SpaceMouse support comes from [spacemouse_linux_ws](https://github.com/kchellapp
 - [docs/extensions-plan.md](docs/extensions-plan.md) — how extension support works, and everything measured along the way
 - [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController
 - [docs/measurements.md](docs/measurements.md) — the measured evidence behind the decisions
+- [docs/backlog.md](docs/backlog.md) — work that is wanted but not scheduled
 - [onshapeAppliance.md](onshapeAppliance.md) — the original handoff spec; several of its decisions were later dropped, so read CLAUDE.md first
