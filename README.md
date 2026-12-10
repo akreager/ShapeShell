@@ -1,6 +1,6 @@
 # ShapeShell
 
-An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distributed as a Flatpak and an AppImage, with 6-DOF SpaceMouse support built in — no manual bridge process, no cert import, no Tampermonkey, and no privileged setup for the Flatpak.
+An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distributed as a Flatpak, with 6-DOF SpaceMouse support built in — no manual bridge process, no cert import, no Tampermonkey, and no privileged setup.
 
 > Not affiliated with, endorsed by, or supported by Onshape, PTC, 3Dconnexion, or Logitech. "Onshape" is a trademark of PTC Inc.; "3Dconnexion", "SpaceMouse" and "SpaceNavigator" are trademarks of 3Dconnexion; all other trademarks belong to their respective owners. This project wraps the public Onshape web app; you need your own Onshape account.
 
@@ -9,7 +9,7 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 - Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, Quit) and native GNOME window buttons that follow your system button layout
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
 - **SpaceMouse support built in** — the bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
-- Chromium's sandbox stays on, in both formats: the AppImage refuses to start without it rather than quietly run unprotected. The Flatpak also has no access to your home folder
+- Chromium's sandbox stays on, and the app has no access to your home folder
 - Rounded corners matching GNOME, squaring off when maximized
 - Window size and position remembered; new windows match the main window
 - Links that would open browser tabs open as separate windows; off-site links go to your system browser
@@ -23,11 +23,7 @@ Known behavior:
 
 ## Install
 
-Both formats are on the [latest release](https://github.com/akreager/ShapeShell/releases/latest). Install one, not both.
-
-### Flatpak (recommended)
-
-Download `ShapeShell-<version>-x86_64.flatpak`, then:
+Download `ShapeShell-<version>-x86_64.flatpak` from the [latest release](https://github.com/akreager/ShapeShell/releases/latest), then:
 
 ```bash
 flatpak install --user --bundle ShapeShell-0.2.0-x86_64.flatpak
@@ -41,39 +37,6 @@ For hardware WebGL on **NVIDIA**, Flatpak needs the GL extension matching your *
 
 Uninstall with `flatpak uninstall --user io.github.akreager.ShapeShell`.
 
-### AppImage, with Gear Lever
-
-Download `ShapeShell-<version>-x86_64.AppImage`, open it with [Gear Lever](https://github.com/mijorus/gearlever) and choose **Move to the app menu**. New releases then show up in Gear Lever's updates list; there is no update URL to enter. The AppImage needs no libfuse2 and uses your system's GPU driver directly.
-
-**On Ubuntu 24.04 and later, approve it once.** Ubuntu lets only approved programs create the user namespaces that Chromium's sandbox needs, and ShapeShell won't run without its sandbox, so until you approve it, it shows an error and exits. An AppArmor profile approves the one file Gear Lever installed. Check that file's name first:
-
-```bash
-ls ~/AppImages
-```
-
-If it is `shapeshell.appimage`, write the profile, then load it; both need sudo. If it has another name, or Gear Lever keeps AppImages in another folder, change the path in the profile to match:
-
-```bash
-sudo tee /etc/apparmor.d/shapeshell-appimage >/dev/null <<EOF
-abi <abi/4.0>,
-include <tunables/global>
-
-profile shapeshell-appimage "$HOME/AppImages/shapeshell.appimage" flags=(unconfined) {
-  userns,
-
-  include if exists <local/shapeshell-appimage>
-}
-EOF
-```
-
-```bash
-sudo apparmor_parser -r /etc/apparmor.d/shapeshell-appimage
-```
-
-The profile allows user namespaces and changes nothing else. It names the file by its path, so it keeps working when Gear Lever updates the file in place, and stops if the file moves. It also trusts whatever file is at that path, so keep the path exact, never a pattern. Distros that don't restrict user namespaces need no profile. The [Chromium project's notes](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) explain the restriction.
-
-The AppImage keeps its data where a run from source does (`~/.config/ShapeShell/`), sign-ins and extensions included, and it has the same access to your files as any program you run.
-
 ## Extensions
 
 Open the menu and choose **Manage Extensions…**. The window lists the supported extensions; **Install** downloads one and adds its icon to the toolbar. Web Store extensions (Bitwarden, Rally for Onshape) install their newest release, accepted only if its signature proves it is the listed extension and it asks for no more permissions than the list allows. Drawing Comfort is pinned to a reviewed commit on GitHub.
@@ -86,55 +49,43 @@ Limits worth knowing:
 
 - Bitwarden works on its own — log in, 2FA, unlock and autofill — but it can't link to the Bitwarden desktop app, so there is no biometric unlock.
 - Extension keyboard shortcuts and desktop notifications from extensions aren't supported.
-- The Flatpak keeps its own extensions and sign-ins, separate from a run from source; the AppImage shares them with a run from source.
+- The Flatpak keeps its own extensions and sign-ins, separate from a run from source.
 
 ## SpaceMouse
 
 Needs [`spacenavd`](https://github.com/FreeSpacenav/spacenavd) running on the host.
 
-Calibrate once — an interactive walkthrough that measures your device. From the Flatpak:
+Calibrate once — an interactive walkthrough that measures your device:
 
 ```bash
 flatpak run --command=/app/lib/io.github.akreager.ShapeShell/resources/bridge/spacemouse-bridge \
   io.github.akreager.ShapeShell -calibrate -config ~/.config/spacemouse-bridge/config.json
 ```
 
-From the AppImage, extract the bridge into the current folder and run it there. By default Gear Lever keeps the AppImage as `~/AppImages/shapeshell.appimage`:
-
-```bash
-~/AppImages/shapeshell.appimage --appimage-extract 'resources/bridge/spacemouse-bridge'
-```
-
-```bash
-squashfs-root/resources/bridge/spacemouse-bridge -calibrate
-```
-
 Settings live in `~/.config/spacemouse-bridge/config.json` and apply on the next launch. To make the puck feel livelier, raise `rotateSpeed` / `panSpeed`, or lower `curve` toward 1.0 for more response near centre.
 
 ## Building from source
 
-Requirements: Linux with a hardware-OpenGL driver, Node.js 22.12+, Go 1.24+ (for the bridge), and `flatpak` + `flatpak-builder` with the Flathub remote. Publishing a release also needs `zsyncmake` (`sudo apt install zsync`) and the GitHub CLI, signed in.
+Requirements: Linux with a hardware-OpenGL driver, Node.js 22.12+, Go 1.24+ (for the bridge), and `flatpak` + `flatpak-builder` with the Flathub remote. Publishing a release also needs the GitHub CLI, signed in.
 
 ```bash
 npm install
 npx install-electron
 npm run fetch-bridge     # builds the SpaceMouse bridge
-npm run pack             # builds the Flatpak and the AppImage into dist/
+npm run pack             # builds the Flatpak into dist/
 ```
 
 The build pulls `org.freedesktop.Platform//25.08`, the matching SDK, and `org.electronjs.Electron2.BaseApp//25.08` from Flathub.
 
-An AppImage from `npm run pack` carries no update information, so Gear Lever won't offer updates for it. Only `npm run release` embeds it; see [CLAUDE.md](CLAUDE.md#releasing).
-
 ### Other formats
 
-The Flatpak and the AppImage are the supported formats. electron-builder can produce others from the same source — `npm run pack -- --linux deb` (or `rpm`, `pacman`, `snap`) — given the right host tools. They are **unsupported**, and the formats behave differently rather than just packaging differently. Measured on Ubuntu 26.04:
+Flatpak is the only supported format. electron-builder can produce others from the same source — `npm run pack -- --linux deb` (or `rpm`, `pacman`, `AppImage`, `snap`) — given the right host tools. They are **unsupported**, and the formats behave differently rather than just packaging differently. Measured on Ubuntu 26.04:
 
 | Format | Chromium sandbox | Icon & app-grid launcher |
 |---|---|---|
 | Flatpak | on | yes |
-| AppImage | on — on Ubuntu 24.04+ only once an AppArmor profile approves it; until then it refuses to start | with Gear Lever |
 | `.deb` | on — installs an AppArmor profile, as Chrome's own `.deb` does | yes |
+| AppImage | **off** on Ubuntu 24.04+ — it blocks what the sandbox needs, and electron-builder's launcher then silently adds `--no-sandbox` | no — installs no desktop entry |
 
 Building a `.deb` requires replacing the placeholder `author.email` in `package.json`; it uses the reserved `.invalid` domain because the target refuses to build without one.
 
@@ -151,10 +102,9 @@ npm start
 
 | Command | What it does |
 |---|---|
-| `npm run pack` | Build the Flatpak and the AppImage into `dist/` |
-| `npm run pack:flatpak` / `npm run pack:appimage` | Build one of them |
+| `npm run pack` | Build the Flatpak into `dist/` |
 | `npm run pack:dir` | Unpacked build, for quick testing |
-| `npm run release` | Build both and publish a GitHub release, with the AppImage's update information (`-- --no-publish` to stop before uploading) |
+| `npm run release` | Build the Flatpak and publish it as a GitHub release (`-- --no-publish` to stop before uploading) |
 | `npm start` | Run from source |
 | `npm run start:xwayland` | Run from source under XWayland |
 | `npm run fetch-bridge` | Build the SpaceMouse bridge into `resources/bridge/` |

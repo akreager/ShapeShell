@@ -27,7 +27,6 @@
     "pack": "bash scripts/package.sh",
     "pack:dir": "bash scripts/package.sh --dir",
     "pack:flatpak": "bash scripts/package.sh --linux flatpak",
-    "pack:appimage": "bash scripts/package.sh --linux AppImage",
     "release": "node scripts/release.js",
     "icons": "bash scripts/render-icons.sh"
   },
@@ -57,14 +56,9 @@
       }
     ],
     "publish": null,
-    "afterPack": "scripts/after-pack.js",
-    "toolsets": {
-      "appimage": "1.0.3"
-    },
     "linux": {
       "target": [
-        "flatpak",
-        "AppImage"
+        "flatpak"
       ],
       "category": "Graphics;Engineering",
       "icon": "build/icons",
@@ -77,10 +71,6 @@
           "Keywords": "CAD;Onshape;3D;SpaceMouse;"
         }
       }
-    },
-    "appImage": {
-      "artifactName": "${productName}-${version}-${arch}.${ext}",
-      "executableArgs": []
     },
     "flatpak": {
       "runtime": "org.freedesktop.Platform",

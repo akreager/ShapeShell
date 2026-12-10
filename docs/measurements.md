@@ -59,6 +59,8 @@ The AppImage row was measured on a directly run AppImage built with electron-bui
 
 ## AppImage (2026-10-31)
 
+*The AppImage was dropped again on 2026-12-09, before any was published; this section is kept as the record of the attempt.*
+
 The 0.2.0 AppImage, built by electron-builder 26.15.3 with its static runtime (`toolsets.appimage: "1.0.3"`), Electron 44.4.1. "Launched as the desktop does" means `systemd-run --user`, which starts it unconfined under the user's systemd manager, as a GNOME launch is. A shell inside the Claude desktop app would not do: it is confined as `claude-desktop (unconfined)`, which allows user namespaces, and it runs with `no_new_privs`, so the setuid `fusermount3` cannot mount the AppImage.
 
 | Check | Result |
