@@ -7,6 +7,12 @@
 # resources/ into the app bundle, so the shipped app has no runtime dependency on Go.
 #
 # Pass a commit-ish as $1 to override the pin.
+#
+# Every scripts/bridge-patches/*.patch is applied on top of the pin, in name order, until
+# upstream has the change. 0001 stops a SpaceNavigator's model drifting after the puck is
+# let go: the kernel drops its re-centred (all-zero) reports, so the bridge now treats
+# motion that has not been refreshed for 40 ms as a centred puck. A pin override that
+# already contains a patch fails here; delete the patch when the pin moves past it.
 set -euo pipefail
 
 REPO="https://github.com/kchellappan/spacemouse_linux_ws.git"
@@ -23,12 +29,24 @@ echo "Cloning $REPO @ $PIN"
 git clone --quiet "$REPO" "$WORK/src"
 git -C "$WORK/src" checkout --quiet "$PIN"
 
+PATCHES=()
+for patch in scripts/bridge-patches/*.patch; do
+  [ -e "$patch" ] || continue
+  echo "Applying $(basename "$patch")"
+  git -C "$WORK/src" apply "$PWD/$patch"
+  PATCHES+=("$(basename "$patch")")
+done
+
+echo "Testing..."
+( cd "$WORK/src" && go test -count=1 ./... >/dev/null ) || { echo "bridge tests failed" >&2; exit 1; }
+
 mkdir -p "$OUT"
 echo "Building..."
 ( cd "$WORK/src" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
     -o "$OUT/spacemouse-bridge" ./cmd/spacemouse-bridge )
 
-printf '%s\n' "$PIN" > "$OUT/PINNED_COMMIT"
+# The pin, then any patches applied on top of it.
+printf '%s\n' "$PIN" ${PATCHES[@]+"${PATCHES[@]}"} > "$OUT/PINNED_COMMIT"
 
 # The bridge (MIT) and its one dependency, gorilla/websocket (BSD-2-Clause), both require
 # their notice to accompany redistributed binaries — and the packages redistribute this one.

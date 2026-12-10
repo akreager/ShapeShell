@@ -21,7 +21,7 @@ Work that is wanted but not scheduled. The next release is already chosen: [remo
 
 Settings are read when the bridge starts, so today a change applies on the next launch.
 
-**So most of the panel is bridge work.** Per-axis speed and reversal, applying a change without a restart, a calibration that a GUI can drive, and button actions beyond those five (Onshape's own commands, or keystrokes) all need changes to `kchellappan/spacemouse_linux_ws`, made upstream or in a fork. A fork would reopen the locked Bridge decision. The staleness timeout that the [puck runaway](../CLAUDE.md#the-puck-wedges-and-the-bridge-exits-on-purpose-when-it-does) needs is the same kind of change and could go with it.
+**So most of the panel is bridge work.** Per-axis speed and reversal, applying a change without a restart, a calibration that a GUI can drive, and button actions beyond those five (Onshape's own commands, or keystrokes) all need changes to `kchellappan/spacemouse_linux_ws`, made upstream or in a fork. A fork would reopen the locked Bridge decision. The [runaway fix](../CLAUDE.md#the-model-ran-away-after-the-puck-was-let-go--fixed-by-a-patch-on-the-bridge) was the first such change, carried as a patch on the pin in `scripts/bridge-patches/` rather than a fork; small changes can go the same way.
 
 **ShapeShell's side.** A window like Manage Extensions, opened from the menu, that reads and writes the config file and restarts the bridge to apply a change. Measure first:
 

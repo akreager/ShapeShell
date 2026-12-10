@@ -21,7 +21,7 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 | Area | Decision | Reason |
 |---|---|---|
 | Engine | Electron | Tauri's WebKitGTK backend has WebGL/three.js instability on Linux — breaks Onshape's viewport. A Chromium fork is disproportionate (100GB+ disk, 16GB+ RAM, patch burden). |
-| Bridge | `kchellappan/spacemouse_linux_ws` (Go), built into `resources/bridge/` by `npm run fetch-bridge` | Still the single static binary that bundles into `extraResources` with zero runtime deps; built from a pinned commit rather than committed, since it is 7.7MB and Go is already a build-time dependency. |
+| Bridge | `kchellappan/spacemouse_linux_ws` (Go), built into `resources/bridge/` by `npm run fetch-bridge` | Still the single static binary that bundles into `extraResources` with zero runtime deps; built from a pinned commit rather than committed, since it is 7.7MB and Go is already a build-time dependency. Changes it needs before upstream has them are carried as patches in `scripts/bridge-patches/`, not a fork; so far one, the [runaway fix](#the-model-ran-away-after-the-puck-was-let-go--fixed-by-a-patch-on-the-bridge). |
 | ~~`navigator.platform` spoof~~ | **DROPPED — no longer needed.** | Onshape no longer gates the SpaceMouse path on `navigator.platform`. Verified 2026-09-17 against the live bundle `woolsthorpe.1b7f617f1ff70058bc61.js`: `navigator.platform` appears exactly once, in a generic OS classifier; `Win32` appears zero times; and `_3Dconnexion.prototype.connect` fires its XHR unconditionally. No CDP injection, no Tampermonkey. |
 | Cert trust | `session.setCertificateVerifyProc` scoped to `127.51.68.120:8181` only | Never import the bridge's self-signed CA into the OS/browser trust store. |
 | ~~Loopback alias~~ | **DROPPED — not needed on Linux.** | The kernel installs a `local 127.0.0.0/8 dev lo` route, so *every* `127.x.x.x` address is bindable and routable with no configuration. Measured: bound `127.51.68.120:8181` and completed a round-trip with no alias present, and the bridge serves there unprivileged. The original assumption came from macOS, where only `127.0.0.1` is routed to `lo0`. This deletes the `pkexec` helper, the systemd unit and the whole privileged first-run step, and makes the app portable to any Linux machine. |
@@ -49,7 +49,7 @@ ShapeShell/
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
 │                             #   render-icons, release, after-pack, ext-survey, test-extensions,
 │                             #   smoke-extensions, smoke-launch, smoke-bridge-reap,
-│                             #   run-node-script (+ fixtures/)
+│                             #   run-node-script (+ fixtures/), bridge-patches/ (applied by fetch-bridge)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png, AppRun (the AppImage launcher)
 ├── docs/                     # extensions-plan.md, measurements.md (measured evidence),
 │   │                         #   streamdeck.md (Stream Deck setup), backlog.md (unscheduled work)
@@ -123,9 +123,18 @@ Tuning lives in the bridge's own config at `~/.config/spacemouse-bridge/config.j
 
 **Calibration is done** (2026-09-17) and it did *not* change the speed: this SpaceNavigator measures `fullScale` 332 sliding / 350 tipping, i.e. essentially the built-in 350 default, with a resting noise floor of 0 and all six axes clean. So the earlier theory that slowness came from an underestimated full scale was wrong. The levers that actually matter are `panSpeed` (model diagonals/sec), `rotateSpeed` (rad/sec), `zoomSpeed` (e-foldings/sec), and `curve` — `curve` is 1.6, where higher means finer control near centre, so lowering it toward 1.0 makes small deflections noticeably faster. `deadzone` (0.06) sets ignored travel.
 
-### The puck wedges, and the bridge exits on purpose when it does
+### The model ran away after the puck was let go — fixed by a patch on the bridge
 
-This SpaceNavigator is old and periodically drops off the USB bus mid-session — on Windows too, so it is hardware, not us. The kernel signature is in the spacenavd journal:
+**Cause** (measured 2026-12-09; the numbers are in [docs/measurements.md](docs/measurements.md#spacenavigator-drift-2026-12-09)). This SpaceNavigator (`046d:c626`) reports its six axes as *relative* axes (`REL=3f` in `/proc/bus/input/devices`, no `ABS`), and the Linux input core drops every relative event whose value is zero (`input_get_disposition`: `case EV_REL: … && value`), and with it any frame left empty (`num_vals >= 2`). So when the puck re-centres, its all-zero report never reaches spacenavd. spacenavd stores a relative value as if it were the axis position and never resets it (`dev_usb_linux.c`), so it falls silent still holding the last non-zero values, and the bridge kept applying them: the model drifted or spun until the next touch. Raw `/dev/hidraw0` showed the puck sending 320 all-zero reports in 40 seconds; spacenavd forwarded none of them. Whether a release drifted was luck: it did when a leftover happened to exceed the bridge's deadzone, about half the time.
+
+**The fix** is `scripts/bridge-patches/0001-spacenav-treat-an-unrefreshed-deflection-as-a-centre.patch`, which `npm run fetch-bridge` applies on top of the pin: the bridge's `State()` returns a centred puck once no motion has arrived for **40 ms**. That is safe because a deflected puck reports every 8 ms (16 ms at most over 1,336 gaps) and spacenavd forwards every report, unchanged values included. A 100 ms version was verified on the puck on 2026-12-09 (the drift became a ~100 ms twitch); 40 ms, 2.5× the longest gap, was then shipped on the owner's call.
+
+- **This section used to say a held puck "sends one event and then silence".** That was wrong, and so was the fix it proposed (`repeat-interval = 250` plus a 1 s staleness timeout). **Leave `repeat-interval` at `-1`:** with repeats on, spacenavd would keep re-sending the stuck values and the timeout would never fire.
+- **Not fixed:** a stuck axis still leaks into the *next* move until that axis is touched again (37 of 848 events while moving, all small). The bridge receives one six-axis vector and cannot tell a stale axis from a held one while others refresh; that needs per-axis expiry in spacenavd, upstream.
+- This machine's `/etc/spnavrc` has `sensitivity = 2.000` (set 2026-11-08, after calibration). It doubles every value spacenavd sends, leftovers included, so the bridge reaches its calibrated full scale at half deflection.
+- The patch must go when the pin moves past an upstream equivalent; `fetch-bridge.sh` fails if it no longer applies.
+
+**The puck also drops off USB.** This SpaceNavigator is old and periodically falls off the bus mid-session — on Windows too, so it is hardware, not us. The kernel signature is in the spacenavd journal:
 
 ```
 read error: No such device
@@ -133,13 +142,9 @@ removing device: 3Dconnexion SpaceNavigator (id: 1 path: /dev/input/event3)
 adding device (id: 2)            <- after a physical replug
 ```
 
-**spacenavd survives this** (same pid throughout) and re-attaches on replug, so the bridge never loses its socket and never exits. Recovery is a replug plus a nudge of the puck; no app restart is needed.
+**spacenavd survives this** (same pid throughout) and re-attaches on replug, so the bridge never loses its socket and never exits. A dropout mid-motion falls silent just like a release, so the same timeout now stops the runaway it used to cause. Recovery is a replug; no app restart is needed.
 
-The cost is the runaway: `repeat-interval` in `/etc/spnavrc` defaults to `-1`, so spacenavd emits only when the reading *changes*. Holding the puck steady sends one event and then silence, so the bridge must keep applying the last motion — correct for a sustained orbit, and indistinguishable from the device vanishing mid-motion. The model then orbits away until the window loses focus (the page drives the frame clock) or the device returns.
-
-**The bridge's restart supervision in `src/bridge.js` does NOT address this** — it covers the different case where the bridge exits because spacenavd itself died, which its own comment calls "not recoverable in place" (the packaged unit uses `Restart=always`/`RestartSec=10`; we spawn it directly, so we supply that policy: 2s→30s backoff, reset after a 60s stable run, suppressed on intentional shutdown).
-
-A real fix for the runaway needs two changes together: `repeat-interval = 250` in `/etc/spnavrc` so a held puck keeps refreshing, plus a staleness timeout in the bridge that zeroes motion after ~1s of silence. Neither works alone — a timeout without repeats would break sustained orbits, and repeats without a timeout change nothing. That is an upstream change to the bridge, not something this app can do.
+**The bridge's restart supervision in `src/bridge.js` is for neither of these** — it covers the case where the bridge exits because spacenavd itself died, which its own comment calls "not recoverable in place" (the packaged unit uses `Restart=always`/`RestartSec=10`; we spawn it directly, so we supply that policy: 2s→30s backoff, reset after a 60s stable run, suppressed on intentional shutdown).
 
 ### Packaging (milestone 5)
 
@@ -275,6 +280,7 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] Hardware WebGL confirmed via `getGPUFeatureStatus().webgl === 'enabled'` + `UNMASKED_RENDERER_WEBGL` regex, with a `--disable-gpu` negative control (replaces the spec's original `chrome://gpu` line — that needs a rendered window and a human, and was never verified to load on Electron 44)
 - [x] Bridge starts/stops cleanly with the app, and a crash-orphaned bridge is reaped on next launch (Linux does not kill children with their parent, so this needed an explicit pidfile + `/proc/<pid>/exe` identity check). The pidfile records the spawn path, since an AppImage orphan runs from the previous launch's mount; `npm run smoke-bridge-reap` covers it, with a negative control
 - [x] Live 6-DOF motion drives the Onshape viewport — confirmed by `navigation active client=Onshape` plus puck-button `fit` events in bridge.log
+- [x] The model stops when the puck is let go — raw HID beside spacenavd proved the lost zero reports, the patch's tests fail without it, and the owner saw the drift shrink to a ~100 ms twitch on the 100 ms build (2026-12-09). The shipped 40 ms build has passed the bridge's tests but was not separately watched on the puck
 - [x] Cert trust is pinned, not merely scoped — a rogue TLS server on the same IP with a *valid* SAN for it is rejected, while the bridge is accepted and public HTTPS still verifies normally
 - [x] ~~Loopback alias survives a reboot~~ — moot; no alias is needed on Linux
 - [x] AppImage: static runtime, update information and a `.zsync` that Gear Lever's matching accepts, and the bridge runs from the mount (see [docs/measurements.md](docs/measurements.md#appimage-2026-10-31))
@@ -292,7 +298,7 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 ## Open risks
 
 - Onshape could change its client at any time (undocumented integration): its UA classifier, or the `_3Dconnexion` connect path the bridge relies on.
-- `spacemouse_linux_ws` is young and largely verified by its own author; its behaviour is pinned to one commit by `scripts/fetch-bridge.sh`.
+- `spacemouse_linux_ws` is young and largely verified by its own author; its behaviour is pinned to one commit by `scripts/fetch-bridge.sh`, plus the patches in `scripts/bridge-patches/`. The runaway patch is measured on one SpaceNavigator only; a device that falls silent while held steady would stop after 40 ms.
 - Only one machine has run it so far (Ubuntu 26.04, GNOME 50 Wayland, NVIDIA). Other GPUs, desktops and distros are the main unknown.
 - The NVIDIA Flatpak GL extension must match the host driver exactly; a driver update without the matching extension silently drops WebGL to software.
 - On Ubuntu 24.04+ the AppImage starts only after the user installs an AppArmor profile with sudo. Its launcher's dialog points to the README, but the step is manual, and the profile trusts whatever file sits at the installed path.

@@ -1,0 +1,193 @@
+From 5f2a058fc59cab1376373f0b1e6e81aff1a8f868 Mon Sep 17 00:00:00 2001
+From: akreager <5804326+akreager@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 19:11:58 -0500
+Subject: [PATCH] spacenav: treat an unrefreshed deflection as a centred puck
+
+A SpaceNavigator reports its axes as relative (EV_REL), and the Linux
+input core drops relative events whose value is zero, and any frame
+left empty by that. When the puck re-centres, its all-zero report never
+reaches spacenavd, which goes silent still holding the last non-zero
+values, so State() kept returning them and navigation ran away.
+
+While deflected the device reports every 8 ms (16 ms at most over 1,089
+intervals, measured on 046d:c626), and spacenavd forwards every report,
+so State() now returns a centred puck once no motion has arrived for
+40 ms, 2.5x the longest gap seen while deflected.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ internal/spacenav/spacenav.go      | 45 +++++++++++++++++----
+ internal/spacenav/spacenav_test.go | 65 ++++++++++++++++++++++++++++--
+ 2 files changed, 100 insertions(+), 10 deletions(-)
+
+diff --git a/internal/spacenav/spacenav.go b/internal/spacenav/spacenav.go
+index 03fe7ac..c13cf0c 100644
+--- a/internal/spacenav/spacenav.go
++++ b/internal/spacenav/spacenav.go
+@@ -33,6 +33,21 @@ const (
+ // eventSize is the fixed frame size: 8 x int32.
+ const eventSize = 32
+ 
++// StaleAfter is how long a deflection may go unrefreshed before State reports
++// the puck as centred.
++//
++// A SpaceNavigator reports its axes as relative (EV_REL), and the Linux input
++// core drops relative events whose value is zero, along with any frame left
++// empty by that. So when the puck re-centres, its all-zero report never reaches
++// spacenavd, which goes silent still holding the last non-zero values, and
++// navigation runs away. Measured on a SpaceNavigator (046d:c626): while any
++// axis is deflected the device reports every 8 ms (16 ms at most over 1,089
++// intervals), and spacenavd forwards every report, unchanged values included.
++// Silence well beyond that therefore means the puck is centred. 40 ms is 2.5x
++// the longest gap seen while deflected; the model keeps moving for that long
++// after the puck is let go, so shorter is better while the margin holds.
++const StaleAfter = 40 * time.Millisecond
++
+ // Motion is a 6-DoF deflection. Values are raw device units as filtered by
+ // spacenavd (deadzone and sensitivity already applied per /etc/spnavrc).
+ //
+@@ -81,8 +96,12 @@ type Client struct {
+ 
+ 	events chan Event
+ 
+-	mu     sync.RWMutex
+-	latest Motion
++	mu       sync.RWMutex
++	latest   Motion
++	latestAt time.Time
++
++	// now is the clock; nil means time.Now. Tests replace it.
++	now func() time.Time
+ 
+ 	closeOnce sync.Once
+ 	done      chan struct{}
+@@ -168,18 +187,29 @@ func (c *Client) markDead(err error) {
+ // deliberately dropped ahead of motion.
+ func (c *Client) Events() <-chan Event { return c.events }
+ 
+-// State returns the most recent deflection.
++// State returns the most recent deflection, or a centred puck once no motion
++// has arrived for StaleAfter.
+ //
+-// spacenavd is event-driven: hold the puck steady off-centre and axis values
+-// stop changing, so events stop arriving. The 3Dconnexion driver instead runs
+-// a continuous frame loop. Drive navigation from this latched state on your
+-// own timer rather than one frame per event. See docs/05-spacenavd.md.
++// Drive navigation from this latched state on your own timer rather than one
++// frame per event: the 3Dconnexion driver runs a continuous frame loop, and
++// events arrive at the device's rate, not the frame rate. See StaleAfter for
++// why the latch expires.
+ func (c *Client) State() Motion {
+ 	c.mu.RLock()
+ 	defer c.mu.RUnlock()
++	if !c.latest.Zero() && c.clock().Sub(c.latestAt) > StaleAfter {
++		return Motion{}
++	}
+ 	return c.latest
+ }
+ 
++func (c *Client) clock() time.Time {
++	if c.now != nil {
++		return c.now()
++	}
++	return time.Now()
++}
++
+ // Dropped reports how many events were discarded because the consumer was slow.
+ func (c *Client) Dropped() uint64 {
+ 	c.mu.RLock()
+@@ -252,6 +282,7 @@ func (c *Client) emit(ev Event) {
+ 	if ev.Motion != nil {
+ 		c.mu.Lock()
+ 		c.latest = *ev.Motion
++		c.latestAt = c.clock()
+ 		c.mu.Unlock()
+ 	}
+ 
+diff --git a/internal/spacenav/spacenav_test.go b/internal/spacenav/spacenav_test.go
+index f5f2ada..bb5fd76 100644
+--- a/internal/spacenav/spacenav_test.go
++++ b/internal/spacenav/spacenav_test.go
+@@ -221,8 +221,15 @@ func TestDetectDeflectionFindsPeakAxis(t *testing.T) {
+ 	opts := DefaultDetectOptions
+ 	opts.Settle = 30 * time.Millisecond
+ 
+-	// Give the reader a moment to latch the frames.
+-	time.Sleep(50 * time.Millisecond)
++	// Start as soon as the held frame is latched. The fake sends every frame
++	// at once and then goes silent, unlike a held puck, so the latch expires
++	// StaleAfter later; a fixed sleep longer than that would find it centred.
++	for deadline := time.Now().Add(time.Second); c.State().RY != -120; {
++		if time.Now().After(deadline) {
++			t.Fatalf("held frame never latched; State = %+v", c.State())
++		}
++		time.Sleep(time.Millisecond)
++	}
+ 	d, err := DetectDeflection(t.Context(), c, opts, nil)
+ 	if err != nil {
+ 		t.Fatalf("detect: %v", err)
+@@ -307,7 +314,11 @@ func TestAtRestToleratesResidualOffset(t *testing.T) {
+ }
+ 
+ func TestWaitCentredAcceptsResidualOffset(t *testing.T) {
+-	c := &Client{events: make(chan Event, 4), done: make(chan struct{}), log: quiet()}
++	// A frozen clock keeps the latch from expiring (StaleAfter), so this tests
++	// the threshold alone.
++	frozen := time.Unix(1000, 0)
++	c := &Client{events: make(chan Event, 4), done: make(chan struct{}), log: quiet(),
++		now: func() time.Time { return frozen }}
+ 	c.emit(Event{Motion: &Motion{X: 6, Z: -11, RX: 9}})
+ 
+ 	// Exact-zero semantics would hang here; the threshold must let it through.
+@@ -412,3 +423,51 @@ func TestDeadReportsNoErrorAfterClose(t *testing.T) {
+ 		t.Errorf("Err reports %v after a deliberate Close, want nil", err)
+ 	}
+ }
++
++func TestStateExpiresUnrefreshedDeflection(t *testing.T) {
++	// A re-centred SpaceNavigator's zero report never reaches spacenavd, so
++	// the latch must not hold the last deflection forever.
++	at := time.Unix(1000, 0)
++	c := &Client{
++		events: make(chan Event, 8),
++		done:   make(chan struct{}),
++		log:    quiet(),
++		now:    func() time.Time { return at },
++	}
++	held := Motion{X: 24, Y: -16, RX: 174}
++	c.emit(Event{Motion: &held})
++
++	at = at.Add(StaleAfter)
++	if got := c.State(); got.X != 24 || got.RX != 174 {
++		t.Fatalf("at exactly StaleAfter State = %+v, want the deflection", got)
++	}
++	at = at.Add(time.Millisecond)
++	if got := c.State(); !got.Zero() {
++		t.Fatalf("past StaleAfter State = %+v, want centred", got)
++	}
++
++	// A fresh report restores it.
++	c.emit(Event{Motion: &held})
++	if got := c.State(); got.RX != 174 {
++		t.Fatalf("after a fresh report State = %+v, want the deflection", got)
++	}
++}
++
++func TestStateHoldsWhileRefreshed(t *testing.T) {
++	// A held puck reports every 8-16 ms; it must keep moving indefinitely.
++	at := time.Unix(1000, 0)
++	c := &Client{
++		events: make(chan Event, 1),
++		done:   make(chan struct{}),
++		log:    quiet(),
++		now:    func() time.Time { return at },
++	}
++	held := Motion{RY: 60}
++	for i := 0; i < 500; i++ { // 8 seconds at 16 ms
++		c.emit(Event{Motion: &held})
++		at = at.Add(16 * time.Millisecond)
++		if got := c.State(); got.RY != 60 {
++			t.Fatalf("after %d refreshes State = %+v, want the held deflection", i+1, got)
++		}
++	}
++}

@@ -78,3 +78,19 @@ The 0.2.0 AppImage, built by electron-builder 26.15.3 with its static runtime (`
 | Orphaned bridge | after a SIGKILL of the main process (under `KillMode=process`, which leaves the rest running as a GNOME app scope does), the bridge survives, keeps the old mount alive and holds 8181. The next launch could not reap it, since its executable path differed, and looped on `bind: address already in use`. Fixed by recording the spawn path in the pidfile; `npm run smoke-bridge-reap` covers it, and its first case fails against the old code |
 
 Not separated: whether `--no-sandbox` alone stops the shim. The two Bitwarden runs also differ in mount path and launch context. ShapeShell's launcher never runs unsandboxed, so this no longer affects a release. Not tested: the AppImage with its AppArmor profile (loading one needs sudo), Stream Deck page switching, and Gear Lever's install and update flow end to end, which needs a published release.
+
+## SpaceNavigator drift (2026-12-09)
+
+The model kept moving after the puck was let go, on about half of all releases. Measured on the SpaceNavigator `046d:c626` with spacenavd `v1.3.1-24-gc2a6db9` and the bridge at `fa83af3`, by reading spacenavd's socket (`/run/spnav.sock`, protocol v0) and the puck's own reports (`/dev/hidraw0`, readable through the user's ACL) side by side. spacenavd ran with `sensitivity = 2.000`, so its values are twice the puck's.
+
+| Check | Result |
+|---|---|
+| Device axes | `EV=20017`, `REL=3f`: six relative axes, no absolute ones |
+| spacenavd, 40 s of moves | 514 motion events, **none all-zero**. Each rest left values held, e.g. `(-50, -4, 0, 8, -22, -4)` for 2.2 s |
+| Puck vs spacenavd, 40 s of moves | the puck sent 1,168 reports, **320 of them all-zero**, and spacenavd forwarded none of those. At all 11 rests the puck's last reports were `(0, 0, 0)`; at the last one spacenavd held `(24, -16, 28, 174, 46, 68)` for 11.7 s, and the model spun |
+| Which rests drifted | those whose leftover exceeded the bridge's deadzone (per axis, `0.06 × fullScale`: 19 on translation, 21 on rotation): 3 of 6 longer rests in the first recording, matching the owner's "about half" |
+| Report rate while deflected | the puck every 8 ms (median), 16 ms at most over 1,089 intervals; spacenavd 8 ms median, 16 ms p99 over 1,336 gaps. The one longer gap, 72 ms, fell while the puck was already sending zeros |
+| Leftovers leaking into the next move | 37 of 848 spacenavd events while moving carried a group (translation or rotation) over the deadzone while the puck sent zeros for that group; the largest was 30 |
+| Why | Linux drops zero-valued relative events and frames left empty (`drivers/input/input.c`); spacenavd treats a relative value as the axis position and never resets it (`dev_usb_linux.c`); the bridge latched spacenavd's last event |
+| Unpatched bridge, puck idle | its `/api/status` read `rx: -28`, above the rotation deadzone, so it was still steering the view |
+| Patched bridge, 100 ms timeout | by eye, the drift became a brief twitch of about 100 ms and stopped. 40 ms then shipped without its own run on the puck |
