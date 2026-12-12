@@ -67,7 +67,7 @@ chrome.storage.session.set({ fromWorker: 'worker-wrote-this' });
 const storageEvents = [];
 try {
   chrome.storage.onChanged.addListener((changes, area) => {
-    storageEvents.push({ via: 'storage.onChanged', area, keys: Object.keys(changes || {}) });
+    storageEvents.push({ via: 'storage.onChanged', area, keys: Object.keys(changes || {}), newValue: typeof Object.values(changes || {})[0]?.newValue });
   });
 } catch (e) { storageEvents.push({ via: 'storage.onChanged', error: e.message }); }
 try {
@@ -84,6 +84,9 @@ try {
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (msg === 'probe-again') { probe().then(() => respond('done')); return true; }
   if (msg === 'read-storage-events') { respond(storageEvents); return true; }
+  // The popup opens more than once in a run; each open counts only its own round.
+  if (msg === 'reset-storage-events') { storageEvents.length = 0; respond('reset'); return true; }
+  if (msg === 'write-local') { chrome.storage.local.set({ workerPing: Date.now() }).then(() => respond('wrote')); return true; }
   if (msg === 'read-session') {
     chrome.storage.session.get(['fromWorker', 'fromPopup'])
       .then(v => respond(v))

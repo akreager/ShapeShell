@@ -33,7 +33,8 @@ const bridge = {
   onClicked: (cb) => ipcRenderer.on(CLICK_CHANNEL, (_event, extId) => cb(extId)),
   onEvent: (cb) => ipcRenderer.on(EVENT_CHANNEL, (_event, name, args) => cb(name, args)),
   listens: (extId, name) => ipcRenderer.send(LISTEN_CHANNEL, extId, name),
-  storageChanged: (extId, area, changes) => ipcRenderer.send(STORAGE_CHANGED_CHANNEL, extId, area, changes),
+  storageChanged: (extId, area, json) => ipcRenderer.send(STORAGE_CHANGED_CHANNEL, extId, area, json),
+  onStorageChanged: (cb) => ipcRenderer.on(STORAGE_CHANGED_CHANNEL, (_event, area, json) => cb(area, json)),
 };
 
 contextBridge.executeInMainWorld({
@@ -63,16 +64,15 @@ contextBridge.executeInMainWorld({
         hasListener: (fn) => listeners.has(fn),
         hasListeners: () => listeners.size > 0,
       };
-      if (name) {
-        events.set(name, (args) => {
-          for (const fn of [...listeners]) {
-            try { fn(...args); } catch (e) { console.error(`[shapeshell] ${name} listener failed`, e); }
-          }
-        });
-      }
+      if (name) events.set(name, listeners);
       return api;
     };
-    host.onEvent((name, args) => events.get(name)?.(args));
+    const emit = (name, args) => {
+      for (const fn of [...(events.get(name) || [])]) {
+        try { fn(...args); } catch (e) { console.error(`[shapeshell] ${name} listener failed`, e); }
+      }
+    };
+    host.onEvent(emit);
 
     // Chrome APIs either return a promise or call a trailing callback asynchronously.
     const api = (impl) => (...args) => {
@@ -85,14 +85,16 @@ contextBridge.executeInMainWorld({
     // A call into the main process, which owns the window and tab model.
     //
     // A worker's first calls can land in the gap before the main process has attached its
-    // IPC handler to this (possibly just-restarted) worker, so a missing handler is retried
-    // briefly rather than failed outright. Anything else is a real error and propagates.
+    // IPC handler to this (possibly just-restarted) worker, or before it has recorded the
+    // extension as loaded, so either is retried briefly rather than failed outright.
+    // Anything else is a real error and propagates.
+    const transient = /No handler registered|Unknown extension/;
     const invoke = async (method, args) => {
       for (let attempt = 0; ; attempt++) {
         try {
           return await host.invoke(extId, method, args);
         } catch (e) {
-          if (attempt >= 4 || !String(e?.message || e).includes('No handler registered')) throw e;
+          if (attempt >= 4 || !transient.test(String(e?.message || e))) throw e;
           await new Promise(r => setTimeout(r, 100 * (attempt + 1)));
         }
       }
@@ -201,17 +203,61 @@ contextBridge.executeInMainWorld({
     // type found: 0"), so this never calls into it.
     if (chrome.runtime) replace(chrome.runtime, 'getContexts', call('runtime.getContexts'));
 
+    // Measured: Electron never fires runtime.onInstalled. The manager holds one per install
+    // or update, and the worker collects it when the extension first adds a listener;
+    // Bitwarden's first-run setup, which turns on its inline autofill menu, runs from it.
+    // Asked for rather than pushed: a message sent to a worker still evaluating its script
+    // is lost, and that is exactly when extensions add this listener.
+    if (chrome.runtime) {
+      const listeners = new Set();
+      let asked = false;
+      replace(chrome.runtime, 'onInstalled', {
+        addListener: (fn) => {
+          listeners.add(fn);
+          if (asked || !isWorker) return;
+          asked = true;
+          invoke('runtime.takeInstalled', []).then((details) => {
+            if (!details) return;
+            for (const listener of [...listeners]) {
+              try { listener(details); } catch (e) { console.error('[shapeshell] runtime.onInstalled listener failed', e); }
+            }
+          }, (e) => console.error('[shapeshell] runtime.onInstalled', e));
+        },
+        removeListener: (fn) => { listeners.delete(fn); },
+        hasListener: (fn) => listeners.has(fn),
+        hasListeners: () => listeners.size > 0,
+      });
+    }
+
     // ---- chrome.storage change notifications -------------------------------------------
     // Measured: Electron never fires storage.onChanged, in any context. Extensions use it to
     // learn that another context changed shared state — Bitwarden's background finds out the
     // vault was unlocked this way, and without it the toolbar icon stays locked forever and
     // its account state times out.
     //
-    // So every write is wrapped: read the old values, perform the write, then tell the main
-    // process, which broadcasts to all of this extension's contexts (including this one,
-    // as Chrome does).
+    // So every write is wrapped: read the old values, perform the write, then fire the event
+    // here, as Chrome does in the writing context too, and tell the main process, which
+    // passes it on to the extension's other contexts.
+    //
+    // The writer never gets its own change back through the main process, and the change
+    // travels as one JSON string. Measured with Bitwarden, whose vault saves are ~1 MB
+    // each way: echoing every write into its worker as two structured messages crashed the
+    // worker in every launch that synced the vault. The crash is in Chromium's GC metrics,
+    // reached while Electron unpacks a message into the worker's preload realm; see
+    // docs/extensions-plan.md.
+    //
+    // Listeners get the values as JSON, as chrome.storage stores them, and each event gets
+    // its own copy.
     //
     // Limitation: content scripts get no preload, so writes made there notify nobody.
+    const fireStorageChange = (areaName, json) => {
+      for (const [name, withArea] of [['storage.onChanged', true], [`storage.${areaName}.onChanged`, false]]) {
+        if (!events.get(name)?.size) continue;
+        const changes = JSON.parse(json);
+        emit(name, withArea ? [changes, areaName] : [changes]);
+      }
+    };
+    host.onStorageChanged(fireStorageChange);
     if (chrome.storage) {
       replace(chrome.storage, 'onChanged', event('storage.onChanged'));
       for (const areaName of ['local', 'session', 'sync', 'managed']) {
@@ -248,8 +294,13 @@ contextBridge.executeInMainWorld({
                     : { newValue: payload[k] };
                 }
               }
-              if (Object.keys(changes).length) {
-                try { host.storageChanged(extId, areaName, changes); } catch { /* shutting down */ }
+              let json = null;
+              // A value JSON cannot hold leaves the write done but unannounced, never failed.
+              try { if (Object.keys(changes).length) json = JSON.stringify(changes); } catch { /* see above */ }
+              if (json) {
+                // After the write's own callback, where a round trip used to put it.
+                setTimeout(() => fireStorageChange(areaName, json), 0);
+                try { host.storageChanged(extId, areaName, json); } catch { /* shutting down */ }
               }
             })();
 

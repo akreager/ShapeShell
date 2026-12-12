@@ -11,7 +11,7 @@
 // loads a local page rather than cad.onshape.com: this tests our chrome, not the site. That
 // page carries one iframe, so frame enumeration has something real to report.
 
-const { app, session, nativeTheme } = require('electron');
+const { app, session, nativeTheme, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -19,12 +19,20 @@ const path = require('node:path');
 const OUT = path.join(__dirname, '..', 'dist', 'smoke-extensions');
 const FIXTURE = path.join(__dirname, 'fixtures', 'action-probe');
 const API_FIXTURE = path.join(__dirname, 'fixtures', 'api-probe');
+const INLINE_FIXTURE = path.join(__dirname, 'fixtures', 'inline-frame-probe');
+const STORAGE_FIXTURE = path.join(__dirname, 'fixtures', 'storage-probe');
 const PAGES = path.join(__dirname, 'fixtures', 'pages');
-const dirs = process.argv.slice(2).filter(a => !a.startsWith('--'));
-if (dirs.length === 0) dirs.push(FIXTURE, API_FIXTURE);
+// Loaded from a copy, so the onInstalled check can raise its version without touching the repo.
+const INLINE_COPY = path.join(OUT, 'inline-frame-probe');
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
+
+const dirs = process.argv.slice(2).filter(a => !a.startsWith('--'));
+if (dirs.length === 0) {
+  fs.cpSync(INLINE_FIXTURE, INLINE_COPY, { recursive: true });
+  dirs.push(FIXTURE, API_FIXTURE, INLINE_COPY, STORAGE_FIXTURE);
+}
 app.setPath('userData', path.join(OUT, 'profile'));
 process.env.SHAPESHELL_DEV_EXTENSIONS = dirs.join(path.delimiter);
 // Stops src/main.js starting the app itself; this file builds the window instead.
@@ -79,7 +87,46 @@ app.whenReady().then(async () => {
     try { scope = ses.serviceWorkers.getInfoFromVersionID(versionId)?.scope || ''; } catch { /* gone already */ }
     workerStatus.set(scope || `version-${versionId}`, runningStatus);
     workerTransitions.push(`${scope.replace('chrome-extension://', '').slice(0, 10)}#${versionId}:${runningStatus}`);
+    try { watchSends(ses.serviceWorkers.getWorkerFromVersionID(versionId)); } catch { /* gone already */ }
   });
+
+  // The largest message the main process has sent into each worker, by scope. Bitwarden's
+  // worker crashed when each of its vault saves came back into it as ~2 MB of messages.
+  const largestIntoWorker = new Map();
+  let sendsWatched = false;
+  function watchSends(worker) {
+    if (sendsWatched || !worker) return;
+    sendsWatched = true;
+    const proto = Object.getPrototypeOf(worker);
+    const send = proto.send;
+    proto.send = function (channel, ...args) {
+      let bytes = 0;
+      try { bytes = JSON.stringify(args).length; } catch { /* not JSON: counted as 0 */ }
+      if (bytes > (largestIntoWorker.get(this.scope) || 0)) largestIntoWorker.set(this.scope, bytes);
+      return send.call(this, channel, ...args);
+    };
+  }
+
+  // Reads an extension's chrome.storage.local through a hidden page of its own.
+  async function readStorage(extId, keys) {
+    const win = new BrowserWindow({ show: false, webPreferences: { session: ses, sandbox: true, contextIsolation: true } });
+    try {
+      await win.loadURL(`chrome-extension://${extId}/report.html`);
+      return await limit(win.webContents.executeJavaScript(`chrome.storage.local.get(${JSON.stringify(keys)})`), 8000, null);
+    } catch {
+      return null;
+    } finally {
+      win.destroy();
+    }
+  }
+  const byName = (name) => ses.extensions.getAllExtensions().find(e => e.name === name);
+  // A stopped worker's scope can no longer be looked up, so its transitions are matched by
+  // version id too.
+  const probeTransitions = (extId) => {
+    const prefix = extId.slice(0, 10);
+    const versions = new Set(workerTransitions.filter(t => t.startsWith(prefix)).map(t => t.split(':')[0].split('#')[1]));
+    return workerTransitions.filter(t => versions.has(t.split(':')[0].split('#')[1]));
+  };
   await extensions.init(ses);
   registerIpc();
   registerManageIpc();
@@ -209,6 +256,20 @@ app.whenReady().then(async () => {
     results.push({ check: 'storage.session: popup sees its own write and the worker\'s', value: popup.sessionReadInPopup });
     results.push({ check: 'storage.session: worker sees its own write and the popup\'s', value: popup.sessionReadInWorker });
     results.push({ check: 'worker is notified of a write made in the popup (storage.onChanged)', value: popup.storageNotify });
+    // Each write is heard exactly once per event in every context, the writer's included: the
+    // writer fires it itself and the main process passes it to the others. A 2 means a
+    // context got its own write back too.
+    const tally = (keys) => keys.filter(k => /Ping/.test(k)).reduce((acc, k) => ({ ...acc, [k]: (acc[k] || 0) + 1 }), {});
+    results.push({
+      check: 'storage: the worker hears its own write and the popup\'s, once per event (expect all 1)',
+      value: Array.isArray(popup.storageNotify)
+        ? tally(popup.storageNotify.map(e => `${e.via}:${(e.keys || []).join(',')}${e.newValue ? `:${e.newValue}` : ''}`))
+        : popup.storageNotify,
+    });
+    results.push({
+      check: 'storage: the popup hears its own write and the worker\'s, once per event (expect all 1)',
+      value: Array.isArray(popup.storageHeardInPopup) ? tally(popup.storageHeardInPopup) : popup.storageHeardInPopup,
+    });
     results.push({ check: 'popup: its window matches the worker\'s', value: popup.windowsGetCurrent?.id ? popup.windowsGetCurrent.id === worker.windowsGetCurrent?.id : 'popup reported no window' });
     // How autofill actually reaches a login form, including one inside an iframe.
     results.push({ check: 'worker: scripting.executeScript into the main frame', value: worker.injectMainFrame });
@@ -278,6 +339,69 @@ app.whenReady().then(async () => {
       });
     }
     }
+  }
+
+  // Bitwarden's inline autofill menu, done by a fixture: a content script puts an extension
+  // page in an iframe on the site, and both reach the worker over ports.
+  const inlineProbe = byName('ShapeShell inline frame probe');
+  if (inlineProbe) {
+    step('reading the inline frame probe from the page');
+    let data = {};
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      data = await limit(shell.contentView.webContents.executeJavaScript(
+        'Object.assign({}, document.documentElement.dataset)'), 5000, {});
+      if (data.probeFrameLoaded === 'yes' && /frameSaid/.test(data.probeSeen || '')) break;
+      await sleep(500);
+    }
+    let seen = {};
+    try { seen = JSON.parse(data.probeSeen || '{}'); } catch { /* reported below as missing */ }
+    let frameHost = null;
+    try { frameHost = new URL(data.probeContentUrl).host; } catch { /* no URL */ }
+    results.push({ check: 'inline frame: the extension page loads in an iframe on the site', value: data.probeFrameLoaded === 'yes' ? 'loaded' : `not loaded (${data.probeFrameLoaded ?? 'the content script never ran'})` });
+    results.push({ check: 'inline frame: its URL uses a per-session id, not the extension id (use_dynamic_url)', value: frameHost ? (frameHost !== inlineProbe.id ? 'per-session id' : 'the extension id') : 'no URL' });
+    results.push({ check: 'inline frame: content script and frame each reach the worker over a port, with their tab and frame', value: { content: seen.contentPort ?? null, frame: seen.framePort ?? null } });
+    results.push({ check: 'inline frame: messages reach the frame from the content script and from the worker', value: seen.frameSaid?.state ?? 'the frame reported nothing' });
+
+    // runtime.onInstalled: once on install, not again on a plain restart, and "update" with
+    // the previous version when the version changes. Unloading and loading the extension
+    // again stands in for a relaunch, and is also what an update does.
+    const installedLog = async () => (await readStorage(inlineProbe.id, ['installedLog']))?.installedLog ?? 'nothing recorded';
+    const reloadInline = async () => {
+      ses.extensions.removeExtension(inlineProbe.id);
+      await extensions.loadUnpacked(INLINE_COPY);
+      await sleep(3000);
+    };
+    results.push({ check: 'runtime.onInstalled on first load (expect install)', value: await installedLog() });
+    step('loading the inline frame probe again, unchanged');
+    await reloadInline();
+    results.push({ check: 'runtime.onInstalled not fired again when nothing changed (expect still one entry)', value: await installedLog() });
+    step('loading the inline frame probe again as version 1.0.1');
+    const manifestFile = path.join(INLINE_COPY, 'manifest.json');
+    fs.writeFileSync(manifestFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifestFile, 'utf8')), version: '1.0.1' }, null, 2));
+    await reloadInline();
+    results.push({ check: 'runtime.onInstalled reports the update (expect a second entry, update from 1.0.0)', value: await installedLog() });
+  }
+
+  // Regression: every storage write came back into the writing worker as two structured
+  // messages carrying the old and new values. Bitwarden's vault saves are ~1 MB, and its
+  // worker crashed on them in every launch that synced, taking the inline menu with it.
+  const storageProbe = byName('ShapeShell storage probe');
+  if (storageProbe) {
+    step('waiting for the storage probe to finish its saves (up to 60s)');
+    const scope = `chrome-extension://${storageProbe.id}/`;
+    let done = null;
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline && !done) {
+      done = (await readStorage(storageProbe.id, ['done']))?.done ?? null;
+      if (!done) await sleep(2000);
+    }
+    results.push({
+      check: 'storage probe: 80 saves of ~1 MB finish without its worker crashing',
+      value: done ? `finished in ${done.ms} ms` : `NEVER FINISHED; its worker went ${probeTransitions(storageProbe.id).join(', ')}`,
+    });
+    results.push({ check: 'storage probe: heard each of its own saves once per event, with the right value (expect 80, 80, 0)', value: done?.heard ?? null });
+    results.push({ check: 'largest message sent into the storage probe\'s worker (was ~2.2 MB a save)', value: `${largestIntoWorker.get(scope) ?? 0} bytes` });
   }
 
   const withPopup = actions.find(a => a.hasPopup);

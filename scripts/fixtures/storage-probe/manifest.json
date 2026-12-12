@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "ShapeShell storage probe",
+  "version": "1.0.0",
+  "description": "Fixture: saves large values from the service worker the way Bitwarden saves its vault, and counts the storage.onChanged events it hears back.",
+  "permissions": [
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "ShapeShell inline frame probe",
+  "version": "1.0.0",
+  "description": "Fixture: does what Bitwarden's inline autofill menu does. A content script puts an extension page in an iframe on the site, and both talk to the service worker over ports. Also logs every runtime.onInstalled it receives.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["frame.html"],
+      "matches": ["<all_urls>"],
+      "use_dynamic_url": true
+    }
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ]
+}

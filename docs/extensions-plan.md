@@ -170,6 +170,7 @@ Two candidates, tested in order:
 - **`chrome.storage.onChanged` delivered across contexts?** No — a worker listening on `storage.onChanged`, `storage.local.onChanged` and `storage.session.onChanged` received **nothing** from writes made in the popup, or from its own. Extensions learn about shared state changes this way; Bitwarden's background finds out the vault was unlocked exactly here, which also explains the recurring `The account switch process did not complete in a reasonable amount of time`.
 
 Implemented: the preload wraps `set`, `remove` and `clear` on every storage area, reads the old values, performs the write, and reports the change to the main process, which broadcasts it to all of that extension's contexts — including the writer, as Chrome does. Both the global `storage.onChanged` and the per-area `storage.<area>.onChanged` are replaced, since Electron fires neither.
+- *Superseded 2026-12-12:* the writer no longer gets its own change back through the main process. It fires the event itself, and the change travels to the other contexts once, as a JSON string. Echoing Bitwarden's ~1 MB vault saves back into its worker crashed it; see [The inline autofill menu](#the-inline-autofill-menu-2026-12-12).
 
 Two known limits: content scripts get no preload, so writes made there notify nobody; and every write now costs an extra read to compute `oldValue`.
 
@@ -179,7 +180,7 @@ Two known limits: content scripts get no preload, so writes made there notify no
 
 `SMOKE_SKIP_IDLE=1` skips the 120-second idle-worker wait while iterating; the full run keeps it.
 
-Still open: the inline autofill menu (the small icon Chrome shows inside a login field) does not appear. Bitwarden injects it as iframes from `web_accessible_resources` declared with `use_dynamic_url: true`, which is the first thing to check. Not required — the toolbar button fills correctly — so it is worth a diagnostic probe before any work.
+~~Still open: the inline autofill menu (the small icon Chrome shows inside a login field) does not appear. Bitwarden injects it as iframes from `web_accessible_resources` declared with `use_dynamic_url: true`, which is the first thing to check. Not required — the toolbar button fills correctly — so it is worth a diagnostic probe before any work.~~ Done 2026-12-12. The iframes were never the problem; see [The inline autofill menu](#the-inline-autofill-menu-2026-12-12).
 
 ## Phase 3 results
 
@@ -261,6 +262,34 @@ What did not behave as assumed:
 - **Drawing Comfort has no content-script world outside drawings.** Its `include_globs` limit it to `production-drawing-*.onshape.com/editor*`, so its absence from the sign-in page is correct.
 
 Found and fixed: the Web Store update check gave an extension the store does not know the next extension's update. See [Known bugs](#known-bugs).
+
+## The inline autofill menu (2026-12-12)
+
+Bitwarden's inline menu, the icon inside a login field and the list under it, now appears on Onshape's sign-in page. It had two separate causes, both measured.
+
+**The mechanism was never the problem.** A fixture doing what Bitwarden does works in Electron 44.4.1: a content script puts a custom element with a closed shadow root on the page, holding a `credentialless` iframe of a `web_accessible_resources` page declared `use_dynamic_url: true` (it loads, under a per-session id), and the content script and the frame each reach the worker over a port that carries their tab and frame. With Bitwarden's setting forced on, the real menu rendered.
+
+**1. Electron never fires `chrome.runtime.onInstalled`, and Bitwarden turns the menu on there.** It sets `inlineMenuVisibility` to "on field focus" only in its install handler, when the reason is `install` and it has not recorded an install before. So in every ShapeShell profile the setting sat at its default, off; the source profile's Bitwarden storage had no install record at all.
+
+- ShapeShell now fires it: `install` the first time an extension loads, `update` with `previousVersion` when its version changes, and nothing otherwise. The version last announced is kept per install key in `extension-prefs.json`; removing an extension forgets it, so a reinstall is an install again.
+- **The worker asks for it rather than being sent it.** Its preload calls `runtime.takeInstalled` when the extension adds its listener. Pushing from the main process failed: Bitwarden adds the listener while its script is still evaluating (~0.4 s), a message sent to a worker in that state is lost, and `getAllRunning()` does not list a starting worker. Only the background context gets it, once, as in Chrome.
+- **An extension installed before this change gets `install` once**, since its first-run setup never ran. For Bitwarden that includes opening its welcome page, bitwarden.com/browser-start, in the default browser, as Chrome does on install.
+- **On that one launch the menu may not appear on a page that is already loading.** Bitwarden's install handler injects its page script with the old setting while it turns the setting on; that script connects just after the reload has retired the existing ones, survives, and the menu's script then finds it and does not start. That is Bitwarden's own race, and ShapeShell hits it only because the install arrives late to a signed-in profile. The next page load or launch injects the menu's script directly: every later launch measured showed the menu, 20 of 20.
+
+**2. Bitwarden's worker crashed once or twice per launch, and a crash disconnects the page's scripts.** So the menu came and went: it appeared only when a crashed worker had restarted before the field was clicked. The renderer hosting the worker died with `trap int3` (kernel log `traps: ServiceWorker … in electron[62c0ebd…]`), also seen twice in the installed 0.2.0 Flatpak on 2026-12-12. Electron reports nothing for it: the worker goes from running to stopped with no `stopping` and no `render-process-gone`.
+
+- Symbolized from a minidump with Electron 44.4.1's symbol file: Electron was unpacking an IPC message into the worker's preload realm (`electron::ServiceWorkerData::Message` → `v8::ValueDeserializer::ReadValue`), an allocation there set off a full garbage collection, and Blink crashed recording that collection's metrics (`blink::V8MetricsRecorder::GetUkmRecorderAndSourceId`), presumably because the current context is the preload realm, which Blink does not know. It is not the service-worker `ipcRenderer` lifetime bug fixed in electron/electron#53259, which 44.1.0 already has. Not reported upstream yet.
+- The messages were ours. Every storage write came back to the context that made it, as two structured messages (`storage.onChanged` and `storage.<area>.onChanged`), each with the old and new values. Bitwarden's vault saves are ~1 MB each way, so a sync sent its worker several 2 MB messages, and it crashed within ~0.15 s of them.
+- Now the writing context fires its own event, after the write's callback as before, and the main process passes the change only to the extension's other contexts, once, as a JSON string rather than an object graph. Each event gets its own parsed copy, with the values as JSON, as `chrome.storage` stores them.
+- Measured on a profile whose vault needed a sync, real Bitwarden on the real sign-in page: the worker crashed in 8 of 8 launches before and 0 of 8 after, and the largest message into it fell from 2.1 MB to 447 bytes. With the fix the menu appeared on the first click in those 8 launches and in 8 more on a profile with a freshly synced vault.
+- **Still possible:** a large write made in a popup reaches the worker as one big string. Not seen to crash, and Bitwarden's large writes come from its worker, but not ruled out.
+- Bitwarden reads only the key and whether a change was a save or a remove (`AbstractChromeStorageService.updates$`); it never needed the values.
+
+**Tests** (`npm run smoke-extensions`, three fixtures):
+
+- `inline-frame-probe`: the iframe mechanism above, and `onInstalled` firing `install` on first load, nothing on a reload, and `update` from 1.0.0 once its copy is raised to 1.0.1. The old code records nothing.
+- `storage-probe`: its worker saves ~1 MB 80 times, the way Bitwarden saves its vault. The old code crashed it in 5 of 5 runs of a bare harness, and in the smoke test it never finished; the fix finishes, hearing 80 and 80 events with the right values, and nothing larger than a few hundred bytes is sent into that worker (3.1 MB on the old code).
+- `api-probe`: each write heard exactly once per event in the worker and the popup, the writer's included. A mutation that sends changes back to the writer reads 2 for every write a context made itself, and 160 in the storage probe.
 
 ## Installing without a browser
 

@@ -91,16 +91,50 @@ function defaultAction(extension) {
 // chrome.action calls arrive from the extension's own contexts via our preload. Anything
 // referring to an extension we did not load is ignored.
 // A write in one context has to reach every other context of the same extension, which is
-// what Electron's missing storage.onChanged would have done.
-function broadcastStorageChange(extId, area, changes) {
-  if (!state.has(extId) || !changes || typeof changes !== 'object') return;
-  emitToExtension(extId, 'storage.onChanged', [changes, area]);
-  emitToExtension(extId, `storage.${area}.onChanged`, [changes]);
+// what Electron's missing storage.onChanged would have done. The writer has already fired
+// the event itself, so it is skipped, and the change stays the JSON string it arrived as:
+// see the preload for the crash this avoids.
+function broadcastStorageChange(extId, area, json, from) {
+  const entry = state.get(extId);
+  if (!entry || typeof area !== 'string' || typeof json !== 'string') return;
+  if (!entry.listeners.has('storage.onChanged') && !entry.listeners.has(`storage.${area}.onChanged`)) return;
+  deliver(entry, STORAGE_CHANGED_CHANNEL, [area, json], from);
 }
 
 function noteListener(extId, name) {
   const entry = state.get(extId);
   if (entry && typeof name === 'string') entry.listeners.add(name);
+}
+
+// ---------------------------------------------------------------------------------------
+// runtime.onInstalled
+// ---------------------------------------------------------------------------------------
+
+// Measured: Electron never fires chrome.runtime.onInstalled. Chrome fires it once when an
+// extension is installed and once per update, and extensions do their first-run setup
+// there. Bitwarden turns its inline autofill menu on from it, so without it that menu was
+// off in every ShapeShell profile.
+//
+// The version each extension last heard about is kept in the prefs file, so the event fires
+// once per install or update, not on every launch. An extension installed before ShapeShell
+// sent the event has no record and gets "install" once: its first-run setup never ran.
+function installedDetails(recordKey, version) {
+  const previousVersion = prefs.installedVersions[recordKey];
+  if (previousVersion === version) return null;
+  return previousVersion ? { reason: 'update', previousVersion } : { reason: 'install' };
+}
+
+// The worker's preload asks for the event when the extension adds its listener, and fires
+// it itself. Pushing it from here does not work: the listener is added while the worker is
+// still evaluating its script, and a message sent to a worker in that state never arrives
+// (measured with Bitwarden, whose script takes ~0.4s). Only the background context gets
+// it, as in Chrome, and only once.
+function takeInstalled(entry, senderId) {
+  if (senderId !== null || !entry.pendingInstalled) return null;
+  const details = entry.pendingInstalled;
+  entry.pendingInstalled = null;
+  log(`runtime.onInstalled ${entry.extension.name}: ${details.reason}${details.previousVersion ? ` from ${details.previousVersion}` : ''}`);
+  return details;
 }
 
 function applyActionPatch(extId, patch) {
@@ -160,7 +194,9 @@ function devExtensionPaths() {
 async function loadUnpacked(dir, key = null) {
   const resolved = path.resolve(dir);
   const extension = await extSession.extensions.loadExtension(resolved);
-  state.set(extension.id, {
+  // A dev extension has no install key; its path is what identifies it between launches.
+  const recordKey = key ?? `dev:${resolved}`;
+  const entry = {
     extension,
     key,
     action: defaultAction(extension),
@@ -168,8 +204,14 @@ async function loadUnpacked(dir, key = null) {
     // A content-script-only extension has no worker to wake, and asking for one fails.
     hasWorker: Boolean(extension.manifest?.background?.service_worker),
     wakeFailed: false,
-  });
+    pendingInstalled: installedDetails(recordKey, extension.version),
+  };
+  state.set(extension.id, entry);
   log(`loaded ${extension.name} ${extension.version} (${extension.id}) from ${resolved}`);
+  if (entry.pendingInstalled) {
+    prefs.installedVersions[recordKey] = extension.version;
+    writePrefs();
+  }
   emitter.emit('changed');
   return extension;
 }
@@ -202,7 +244,7 @@ async function init(ses) {
     worker.ipc.handle(INVOKE_CHANNEL, (_event, extId, method, args) => dispatch(null, extId, method, args));
     worker.ipc.on(READY_CHANNEL, (_event, extId, detail) => log(`worker ready: ${extId} ${detail || ''}`));
     worker.ipc.on(LISTEN_CHANNEL, (_event, extId, name) => noteListener(extId, name));
-    worker.ipc.on(STORAGE_CHANGED_CHANNEL, (_event, extId, area, changes) => broadcastStorageChange(extId, area, changes));
+    worker.ipc.on(STORAGE_CHANGED_CHANNEL, (_event, extId, area, json) => broadcastStorageChange(extId, area, json, { worker }));
   };
   ses.serviceWorkers.on('running-status-changed', ({ versionId }) => attachWorker(versionId));
   // Covers a worker that is already running when an extension loads or reloads.
@@ -222,8 +264,8 @@ async function init(ses) {
   ipcMain.on(LISTEN_CHANNEL, (event, extId, name) => {
     if (event.sender.session === extSession) noteListener(extId, name);
   });
-  ipcMain.on(STORAGE_CHANGED_CHANNEL, (event, extId, area, changes) => {
-    if (event.sender.session === extSession) broadcastStorageChange(extId, area, changes);
+  ipcMain.on(STORAGE_CHANGED_CHANNEL, (event, extId, area, json) => {
+    if (event.sender.session === extSession) broadcastStorageChange(extId, area, json, { webContents: event.sender });
   });
 
   // Installed extensions are re-checked here, not just at install time: an app update can
@@ -255,7 +297,9 @@ async function init(ses) {
 // Installing, updating, and what the Manage Extensions window shows
 // ---------------------------------------------------------------------------------------
 
-let prefs = { pinned: {} };
+// pinned: install key -> false when the user unpinned it.
+// installedVersions: install key -> the version runtime.onInstalled last announced.
+let prefs = { pinned: {}, installedVersions: {} };
 const latest = new Map(); // install key -> newest store build { version, url, sha256, size }, or null
 const ops = new Map(); // install key -> { phase, received, total, controller }
 const errors = new Map(); // install key -> the last failure, shown on its row
@@ -263,11 +307,12 @@ let installedCache = null;
 let lastProgressEmit = 0;
 
 function readPrefs() {
+  const objectOrEmpty = value => (value && typeof value === 'object' ? value : {});
   try {
-    const parsed = JSON.parse(fs.readFileSync(prefsFile, 'utf8'));
-    return { pinned: parsed && typeof parsed.pinned === 'object' && parsed.pinned ? parsed.pinned : {} };
+    const parsed = objectOrEmpty(JSON.parse(fs.readFileSync(prefsFile, 'utf8')));
+    return { pinned: objectOrEmpty(parsed.pinned), installedVersions: objectOrEmpty(parsed.installedVersions) };
   } catch {
-    return { pinned: {} };
+    return { pinned: {}, installedVersions: {} };
   }
 }
 
@@ -523,6 +568,8 @@ function uninstall(key) {
   installer.uninstall(extensionsDir, key);
   installedCache = null;
   delete prefs.pinned[key];
+  // A later reinstall is a fresh install, and Chrome says so.
+  delete prefs.installedVersions[key];
   writePrefs();
   errors.delete(key);
   latest.delete(key);
@@ -538,6 +585,7 @@ function uninstall(key) {
 async function dispatch(senderId, extId, method, args) {
   const entry = state.get(extId);
   if (!entry) throw new Error('Unknown extension');
+  if (method === 'runtime.takeInstalled') return takeInstalled(entry, senderId);
   const handler = apiHost.handlers[method];
   if (!handler) throw new Error(`Unsupported method: ${method}`);
   return handler({
@@ -569,10 +617,17 @@ function emitToExtension(extId, name, args) {
   // Nothing in this extension has asked for this event, so there is nothing to deliver and
   // no reason to start a worker for it.
   if (!entry || !entry.listeners.has(name)) return;
-  const workers = runningWorkers().filter(w => w.scope && w.scope.startsWith(entry.extension.url));
-  if (workers.length === 0 && entry.hasWorker) {
+  deliver(entry, EVENT_CHANNEL, [name, args]);
+}
+
+// `from` names the context a message came from, { worker } or { webContents }, which is
+// left out. A worker that sent it is not woken for it either.
+function deliver(entry, channel, args, from = {}) {
+  const workers = runningWorkers()
+    .filter(w => w.scope && w.scope.startsWith(entry.extension.url) && w.worker !== from.worker);
+  if (workers.length === 0 && entry.hasWorker && !from.worker) {
     extSession.serviceWorkers.startWorkerForScope(entry.extension.url)
-      .then(worker => worker.send(EVENT_CHANNEL, name, args))
+      .then(worker => worker.send(channel, ...args))
       .catch((e) => {
         // Once per extension: this used to log on every event of every navigation.
         if (entry.wakeFailed) return;
@@ -580,16 +635,17 @@ function emitToExtension(extId, name, args) {
         log(`could not wake the worker for ${entry.extension.name}: ${e.message}`);
       });
   }
-  for (const { worker } of workers) worker.send(EVENT_CHANNEL, name, args);
+  for (const { worker } of workers) worker.send(channel, ...args);
   for (const shellRef of apiHost.liveWindows()) {
     const view = shellRef.extPopup?.view;
-    if (view && shellRef.extPopup.extId === extId && !view.webContents.isDestroyed()) {
+    if (view && shellRef.extPopup.extId === entry.extension.id && !view.webContents.isDestroyed()
+        && view.webContents !== from.webContents) {
       // While a popup navigates within itself (Bitwarden reloads its page after unlocking),
       // the old frame is disposed before the new one commits. webContents.send() then logs a
       // stack trace per event, "Render frame was disposed". Nothing is lost by skipping it:
       // the incoming page reads its state fresh when it loads.
       const frame = view.webContents.mainFrame;
-      if (frame && !frame.isDestroyed() && !frame.detached) frame.send(EVENT_CHANNEL, name, args);
+      if (frame && !frame.isDestroyed() && !frame.detached) frame.send(channel, ...args);
     }
   }
 }
