@@ -26,7 +26,7 @@ Known behavior:
 Download `ShapeShell-<version>-x86_64.flatpak` from the [latest release](https://github.com/akreager/ShapeShell/releases/latest), then:
 
 ```bash
-flatpak install --user --bundle ShapeShell-0.2.0-x86_64.flatpak
+flatpak install --user --bundle ShapeShell-0.3.0-x86_64.flatpak
 ```
 
 Installing over an older version keeps your data under `~/.var/app/`, extensions included. If Flatpak refuses because ShapeShell is already installed, add `--reinstall`.
@@ -47,7 +47,7 @@ Anything else can be installed from a `.crx` file or an unpacked folder, from th
 
 Limits worth knowing:
 
-- Bitwarden works on its own — log in, 2FA, unlock and autofill — but it can't link to the Bitwarden desktop app, so there is no biometric unlock.
+- Bitwarden works on its own — log in, 2FA, unlock and autofill, including its menu inside login fields — but it can't link to the Bitwarden desktop app, so there is no biometric unlock.
 - Extension keyboard shortcuts and desktop notifications from extensions aren't supported.
 - The Flatpak keeps its own extensions and sign-ins, separate from a run from source.
 

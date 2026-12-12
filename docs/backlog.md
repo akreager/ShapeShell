@@ -1,6 +1,6 @@
 # Backlog
 
-Work that is wanted but not scheduled. The next release is already chosen: [removing a listed extension and telling the user](extensions-plan.md#next-release-removing-a-listed-extension-and-telling-the-user).
+Work that is wanted but not scheduled. 0.4.0 is already chosen: [removing a listed extension and telling the user](extensions-plan.md#040-removing-a-listed-extension-and-telling-the-user).
 
 ## SpaceMouse settings panel
 
