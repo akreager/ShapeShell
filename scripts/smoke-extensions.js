@@ -21,6 +21,7 @@ const FIXTURE = path.join(__dirname, 'fixtures', 'action-probe');
 const API_FIXTURE = path.join(__dirname, 'fixtures', 'api-probe');
 const INLINE_FIXTURE = path.join(__dirname, 'fixtures', 'inline-frame-probe');
 const STORAGE_FIXTURE = path.join(__dirname, 'fixtures', 'storage-probe');
+const POPOUT_FIXTURE = path.join(__dirname, 'fixtures', 'popout-probe');
 const PAGES = path.join(__dirname, 'fixtures', 'pages');
 // Loaded from a copy, so the onInstalled check can raise its version without touching the repo.
 const INLINE_COPY = path.join(OUT, 'inline-frame-probe');
@@ -31,7 +32,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const dirs = process.argv.slice(2).filter(a => !a.startsWith('--'));
 if (dirs.length === 0) {
   fs.cpSync(INLINE_FIXTURE, INLINE_COPY, { recursive: true });
-  dirs.push(FIXTURE, API_FIXTURE, INLINE_COPY, STORAGE_FIXTURE);
+  dirs.push(FIXTURE, API_FIXTURE, INLINE_COPY, STORAGE_FIXTURE, POPOUT_FIXTURE);
 }
 app.setPath('userData', path.join(OUT, 'profile'));
 process.env.SHAPESHELL_DEV_EXTENSIONS = dirs.join(path.delimiter);
@@ -107,18 +108,20 @@ app.whenReady().then(async () => {
     };
   }
 
-  // Reads an extension's chrome.storage.local through a hidden page of its own.
-  async function readStorage(extId, keys) {
+  // Runs a script in a hidden page of the extension's own, its report.html.
+  async function inExtensionPage(extId, script, ms = 8000) {
     const win = new BrowserWindow({ show: false, webPreferences: { session: ses, sandbox: true, contextIsolation: true } });
     try {
       await win.loadURL(`chrome-extension://${extId}/report.html`);
-      return await limit(win.webContents.executeJavaScript(`chrome.storage.local.get(${JSON.stringify(keys)})`), 8000, null);
+      return await limit(win.webContents.executeJavaScript(script), ms, null);
     } catch {
       return null;
     } finally {
       win.destroy();
     }
   }
+  // Reads an extension's chrome.storage.local.
+  const readStorage = (extId, keys) => inExtensionPage(extId, `chrome.storage.local.get(${JSON.stringify(keys)})`);
   const byName = (name) => ses.extensions.getAllExtensions().find(e => e.name === name);
   // A stopped worker's scope can no longer be looked up, so its transitions are matched by
   // version id too.
@@ -402,6 +405,96 @@ app.whenReady().then(async () => {
     });
     results.push({ check: 'storage probe: heard each of its own saves once per event, with the right value (expect 80, 80, 0)', value: done?.heard ?? null });
     results.push({ check: 'largest message sent into the storage probe\'s worker (was ~2.2 MB a save)', value: `${largestIntoWorker.get(scope) ?? 0} bytes` });
+  }
+
+  // Regression (0.3.1): a window opened for an extension was invisible to chrome.tabs and
+  // chrome.windows, and a page in it took the Onshape window for its own. So Bitwarden's
+  // unlock popout set the ShapeShell window's width to its own 480 px, and never found
+  // itself to close after unlocking. The fixture does what Bitwarden does.
+  const popoutProbe = byName('ShapeShell popout probe');
+  if (popoutProbe) {
+    step('opening an extension window the way Bitwarden opens its unlock popout');
+    shell.win.focus();
+    await sleep(500);
+    const size = b => `${b.width}x${b.height}`;
+    const boundsBefore = shell.win.getBounds();
+    // Polled, as the recording did: a resize Mutter undoes a moment later still counts.
+    const sizesSeen = new Set([size(boundsBefore)]);
+    const poll = setInterval(() => { if (!shell.win.isDestroyed()) sizesSeen.add(size(shell.win.getBounds())); }, 20);
+    const run = await inExtensionPage(popoutProbe.id, `chrome.runtime.sendMessage({ cmd: 'run' })`, 60000);
+    clearInterval(poll);
+    const boundsAfter = shell.win.getBounds();
+    // The old code resized the window: put it back, so the checks after these see the same one.
+    shell.win.setBounds(boundsBefore);
+    fs.writeFileSync(path.join(OUT, 'popout-probe.json'), JSON.stringify(run, null, 2));
+
+    const r = run && typeof run === 'object' ? run : { failed: run };
+    const shellId = r.shellId;
+    const popoutId = r.created?.id;
+    const popoutTabId = r.created?.tabs?.[0]?.id;
+    const ids = (list) => (Array.isArray(list) ? list.map(t => t.windowId) : list);
+    const expect = (check, ok, value) => results.push({ check, value: ok ? value : `WRONG: ${JSON.stringify(value)}` });
+
+    // The popout's update has to land on its own window too: on the old code Mutter put the
+    // Onshape window's width back before the poll could see 450, though the worker's 500 stuck.
+    expect('popout: the Onshape window keeps its size, though the popout sets its width to 450 and the worker to 500',
+      sizesSeen.size === 1 && size(boundsAfter) === size(boundsBefore) && r.popout?.resizeOwn?.id === popoutId,
+      { sizesSeen: [...sizesSeen], popoutsUpdateGot: r.popout?.resizeOwn?.id === popoutId ? 'its own window' : `window ${r.popout?.resizeOwn?.id}` });
+    expect('popout: windows.getCurrent() there is the popout, not the Onshape window',
+      typeof popoutId === 'number' && r.popout?.getCurrent?.id === popoutId,
+      { popout: popoutId, getCurrent: r.popout?.getCurrent?.id ?? r.popout?.getCurrent ?? r.popout, onshape: shellId });
+    expect('popout: tabs.getCurrent() there is its own tab',
+      typeof popoutTabId === 'number' && r.popout?.getCurrentTab?.id === popoutTabId && r.popout.getCurrentTab.windowId === popoutId,
+      r.popout?.getCurrentTab ? { id: r.popout.getCurrentTab.id, windowId: r.popout.getCurrentTab.windowId } : r.popout?.getCurrentTab ?? 'undefined');
+    expect('popout: tabs.query({active, currentWindow}) there is its own tab, as in Chrome',
+      ids(r.popout?.activeCurrentWindow)?.length === 1 && r.popout.activeCurrentWindow[0].windowId === popoutId,
+      ids(r.popout?.activeCurrentWindow));
+    expect('worker: windows.update still sets an extension window\'s width (expect 460)', r.popoutWidth === 460, r.popoutWidth);
+    expect('worker: windows.create returns the window and its one tab',
+      r.created?.type === 'popup' && r.created?.tabs?.length === 1 && r.created.tabs[0].windowId === popoutId,
+      { type: r.created?.type, tabs: ids(r.created?.tabs) ?? r.created });
+    expect('worker: tabs.query({url}) finds the popout, in its window',
+      ids(r.byUrl)?.length === 1 && r.byUrl[0].windowId === popoutId && r.byUrl[0].id === popoutTabId, r.byUrl);
+    expect('worker: tabs.query({windowType}) finds it as "popup", and not as "normal"',
+      ids(r.byPopupType)?.join() === String(popoutId) && Array.isArray(r.byNormalType) && r.byNormalType.length > 0 && !ids(r.byNormalType).includes(popoutId),
+      { popup: ids(r.byPopupType), normal: ids(r.byNormalType) });
+    expect('worker: tabs.query({windowId}) finds it', ids(r.byPopoutWindowId)?.join() === String(popoutId), r.byPopoutWindowId);
+    expect('worker: tabs.query({}) lists the Onshape tab first, then the popout',
+      ids(r.allTabs)?.[0] === shellId && ids(r.allTabs).includes(popoutId), ids(r.allTabs));
+    expect('worker: tabs.query({active})[0] is the Onshape tab', ids(r.firstActive)?.[0] === shellId, ids(r.firstActive));
+    expect('worker: its current window is still the Onshape one', ids(r.workerCurrentWindowTab)?.join() === String(shellId), ids(r.workerCurrentWindowTab));
+    expect('worker: windows.get and tabs.get know the popout',
+      r.getPopout?.id === popoutId && r.getPopout?.type === 'popup' && r.getPopout?.tabs?.length === 1 && r.tabsGetPopout?.windowId === popoutId,
+      { get: r.getPopout?.id ? `${r.getPopout.id} ${r.getPopout.type}, ${r.getPopout.tabs?.length} tab` : r.getPopout, tabsGet: r.tabsGetPopout });
+    expect('worker: windows.getAll lists both, and windowTypes ["normal"] only the Onshape one',
+      Array.isArray(r.getAll) && r.getAll.some(w => w.id === popoutId && w.type === 'popup' && w.tabs === 1) && r.getAll.some(w => w.id === shellId)
+        && Array.isArray(r.getAllNormal) && r.getAllNormal.includes(shellId) && !r.getAllNormal.includes(popoutId),
+      { all: r.getAll, normal: r.getAllNormal });
+    expect('popout: a write in the worker reaches its storage.onChanged', typeof r.popoutHeardWorkerWrite === 'number', r.popoutHeardWorkerWrite);
+    expect('worker: windows.get(0) and windows.update(0, {focused}) mean its current window (Electron says sender.tab.windowId is 0)',
+      r.getZero === shellId && r.focusZero === shellId, { get: r.getZero, update: r.focusZero });
+    expect('worker: windows.update may still focus the Onshape window', r.focusShell === shellId, r.focusShell);
+    expect('popout: closes itself with windows.remove(windows.getCurrent().id)',
+      r.selfClose?.getCurrent?.id === r.selfCloseCreated?.id && r.selfCloseStillOpen === 'timed out',
+      { itsWindow: r.selfCloseCreated?.id, getCurrent: r.selfClose?.getCurrent?.id ?? r.selfClose, afterRemove: r.selfCloseStillOpen === 'timed out' ? 'closed' : r.selfCloseStillOpen });
+    expect('worker: windows.remove closes the popout, and tabs.query({url}) then finds nothing',
+      ids(r.byUrl)?.length === 1 && Array.isArray(r.byUrlAfterRemove) && r.byUrlAfterRemove.length === 0,
+      { before: ids(r.byUrl), after: ids(r.byUrlAfterRemove) });
+    // Bitwarden learns that its passkey popout was closed from windows.onRemoved, and that its
+    // unlock popout was from tabs.onRemoved.
+    const opened = Array.isArray(r.opened) ? r.opened : [];
+    const openedTabs = [r.created?.tabs?.[0]?.id, r.selfCloseCreated?.tabs?.[0]?.id].filter(id => typeof id === 'number');
+    const ours = (Array.isArray(r.events) ? r.events : []).filter(e => opened.includes(e.id) || opened.includes(e.windowId) || openedTabs.includes(e.id));
+    const tally = ours.reduce((acc, e) => ({ ...acc, [e.event]: (acc[e.event] || 0) + 1 }), {});
+    expect('worker: created and removed events fire for both popouts (expect 2 of each)',
+      ['windows.onCreated', 'tabs.onCreated', 'tabs.onRemoved', 'windows.onRemoved'].every(name => tally[name] === 2), tally);
+    const shapes = Array.isArray(r.windowShapes) ? r.windowShapes : [];
+    const badShapes = shapes.filter(w => w.left !== 'number' || w.top !== 'number' || w.x || w.y);
+    expect('every window object carries left and top, and no x or y',
+      shapes.length > 0 && badShapes.length === 0, badShapes.length ? badShapes : `${shapes.length} window objects`);
+    const leftOpen = BrowserWindow.getAllWindows().filter(w => !w.isDestroyed() && w.webContents.getURL().includes('popout.html'));
+    expect('no extension window is left open', leftOpen.length === 0, `${leftOpen.length} left`);
+    for (const w of leftOpen) w.destroy();
   }
 
   const withPopup = actions.find(a => a.hasPopup);

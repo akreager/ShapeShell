@@ -218,6 +218,8 @@ async function loadUnpacked(dir, key = null) {
 
 async function init(ses) {
   extSession = ses;
+  // Windows opened for an extension announce themselves through the same events.
+  apiHost.connect({ emit: emitToAll, log });
   extensionsDir = path.join(app.getPath('userData'), 'Extensions');
   prefsFile = path.join(app.getPath('userData'), 'extension-prefs.json');
   prefs = readPrefs();
@@ -591,6 +593,7 @@ async function dispatch(senderId, extId, method, args) {
   return handler({
     senderId,
     extId,
+    extName: entry.extension.name,
     extensionUrl: entry.extension.url,
     session: extSession,
     preloadPath: PRELOAD,
@@ -607,7 +610,8 @@ function runningWorkers() {
 }
 
 // Events go to every context of the extension: its worker, and any popup or window of ours
-// showing one of its pages.
+// showing one of its pages. Windows opened for it were missed until 0.3.1, so a popped-out
+// Bitwarden vault never heard of a change its worker made.
 //
 // An idle MV3 worker is stopped, and Chrome wakes it for events the extension listens to.
 // Ours does the same: without it, an extension that slept through a navigation would never
@@ -636,18 +640,29 @@ function deliver(entry, channel, args, from = {}) {
       });
   }
   for (const { worker } of workers) worker.send(channel, ...args);
+  for (const page of pagesOf(entry)) {
+    if (page === from.webContents) continue;
+    // While a page navigates within itself (Bitwarden reloads its popup after unlocking),
+    // the old frame is disposed before the new one commits. webContents.send() then logs a
+    // stack trace per event, "Render frame was disposed". Nothing is lost by skipping it:
+    // the incoming page reads its state fresh when it loads.
+    const frame = page.mainFrame;
+    if (frame && !frame.isDestroyed() && !frame.detached) frame.send(channel, ...args);
+  }
+}
+
+// The extension's pages that ShapeShell hosts: toolbar popups showing one, and windows
+// opened for it.
+function pagesOf(entry) {
+  const pages = [];
   for (const shellRef of apiHost.liveWindows()) {
     const view = shellRef.extPopup?.view;
-    if (view && shellRef.extPopup.extId === entry.extension.id && !view.webContents.isDestroyed()
-        && view.webContents !== from.webContents) {
-      // While a popup navigates within itself (Bitwarden reloads its page after unlocking),
-      // the old frame is disposed before the new one commits. webContents.send() then logs a
-      // stack trace per event, "Render frame was disposed". Nothing is lost by skipping it:
-      // the incoming page reads its state fresh when it loads.
-      const frame = view.webContents.mainFrame;
-      if (frame && !frame.isDestroyed() && !frame.detached) frame.send(channel, ...args);
-    }
+    if (view && shellRef.extPopup.extId === entry.extension.id && !view.webContents.isDestroyed()) pages.push(view.webContents);
   }
+  for (const page of apiHost.extensionWindowPages()) {
+    if (page.getURL().startsWith(entry.extension.url)) pages.push(page);
+  }
+  return pages;
 }
 
 function emitToAll(name, args) {

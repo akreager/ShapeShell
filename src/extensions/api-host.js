@@ -4,9 +4,14 @@
 // (extensions phase 2). src/extensions/preload.js installs thin wrappers in each extension
 // context that call straight through to here.
 //
-// The model: ShapeShell has no tabs, so each window is a window with exactly one tab — its
-// Onshape content view. Tab ids are that view's webContents id; window ids are the
-// BaseWindow's id. Both are stable for the life of the window.
+// The model: ShapeShell has no tabs, so every window is a window holding exactly one tab.
+// There are two kinds:
+//   - an Onshape window is a "normal" window, and its tab is the Onshape content view;
+//   - a window opened for an extension (chrome.windows.create: Bitwarden's unlock, passkey
+//     and popped-out vault windows) is a "popup" window, and its tab is the extension page.
+// Tab ids are the page's webContents id; window ids are the window's id. Both are stable for
+// the life of the window. Lists put the Onshape windows first: extensions often take [0] of
+// a tabs.query and mean the page the user is working on.
 
 const { BrowserWindow, shell } = require('electron');
 
@@ -15,8 +20,15 @@ const WINDOW_ID_NONE = -1;
 
 // Registered by main.js as windows come and go. Insertion order is window order.
 const windows = new Set();
-// Extension pages we opened on an extension's behalf (chrome.windows.create), by window id.
+// Windows we opened on an extension's behalf (chrome.windows.create), by window id.
 const extensionWindows = new Map();
+
+// Set by the manager: emit sends a chrome.* event to every extension, log writes its log.
+let emit = () => {};
+let log = () => {};
+function connect(hooks) {
+  ({ emit, log } = hooks);
+}
 
 function registerWindow(shellRef) {
   windows.add(shellRef);
@@ -30,32 +42,62 @@ function liveWindows() {
   return [...windows].filter(s => !s.win.isDestroyed() && !s.contentView.webContents.isDestroyed());
 }
 
+function liveExtensionWindows() {
+  return [...extensionWindows.values()].filter(w => !w.isDestroyed() && !w.webContents.isDestroyed());
+}
+
 function focusedWindow() {
   return liveWindows().find(s => s.win.isFocused()) || liveWindows()[0] || null;
 }
 
-// Which window is "current" for the caller: the one hosting the popup that called, else the
-// focused one. A service worker has no window of its own, so it gets the focused one.
-function callerWindow(senderId) {
+// A window as the API sees it, either kind: `page` is the webContents of its one tab.
+function shellEntry(shellRef) {
+  return { win: shellRef.win, page: shellRef.contentView.webContents, type: 'normal', shellRef };
+}
+
+function extensionEntry(win) {
+  return { win, page: win.webContents, type: 'popup', shellRef: null };
+}
+
+function allEntries() {
+  return [...liveWindows().map(shellEntry), ...liveExtensionWindows().map(extensionEntry)];
+}
+
+// Which window is "current" for the caller. A page in a window opened for an extension is
+// in that window, and a toolbar popup belongs to the window it drops from. Anything else,
+// a service worker included, gets the focused Onshape window, even while one of the
+// extension's own windows has focus: the Onshape page is the one it means to fill.
+function callerEntry(senderId) {
   if (typeof senderId === 'number') {
+    const own = liveExtensionWindows().find(w => w.webContents.id === senderId);
+    if (own) return extensionEntry(own);
     const owner = liveWindows().find(s => s.extPopup?.view?.webContents.id === senderId);
-    if (owner) return owner;
+    if (owner) return shellEntry(owner);
   }
-  return focusedWindow();
+  const focused = focusedWindow();
+  return focused ? shellEntry(focused) : null;
+}
+
+// A window id as an extension passes it. WINDOW_ID_CURRENT means the caller's current
+// window, and so does 0, which no window has: window ids start at 1, but Electron reports
+// every sender.tab.windowId as 0, and Bitwarden focuses that window after unlocking.
+function entryFor(senderId, windowId) {
+  if (windowId === WINDOW_ID_CURRENT || windowId === 0) return callerEntry(senderId);
+  return allEntries().find(e => e.win.id === windowId) || null;
 }
 
 // ---------------------------------------------------------------------------------------
 // Shapes
 // ---------------------------------------------------------------------------------------
 
-function tabOf(shellRef) {
-  const wc = shellRef.contentView.webContents;
-  const bounds = shellRef.contentView.getBounds();
+function tabFor(entry) {
+  const wc = entry.page;
+  const bounds = entry.shellRef ? entry.shellRef.contentView.getBounds() : entry.win.getContentBounds();
   return {
     id: wc.id,
     index: 0,
-    windowId: shellRef.win.id,
-    // Every ShapeShell window holds exactly one tab, so it is always the active one.
+    windowId: entry.win.id,
+    // Every window holds exactly one tab, so it is always the active one.
     active: true,
     highlighted: true,
     selected: true,
@@ -77,21 +119,29 @@ function tabOf(shellRef) {
   };
 }
 
-function windowOf(shellRef, populate) {
-  const bounds = shellRef.win.getBounds();
+function windowFor(entry, populate) {
+  const { win } = entry;
+  // Chrome calls the position left and top; Bitwarden reads them to place its popout.
+  const { x, y, width, height } = win.getBounds();
   return {
-    id: shellRef.win.id,
-    focused: shellRef.win.isFocused(),
+    id: win.id,
+    focused: win.isFocused(),
     incognito: false,
-    alwaysOnTop: shellRef.win.isAlwaysOnTop(),
-    type: 'normal',
-    state: shellRef.win.isMinimized() ? 'minimized'
-      : shellRef.win.isFullScreen() ? 'fullscreen'
-        : shellRef.win.isMaximized() ? 'maximized' : 'normal',
-    ...bounds,
-    ...(populate ? { tabs: [tabOf(shellRef)] } : {}),
+    alwaysOnTop: win.isAlwaysOnTop(),
+    type: entry.type,
+    state: win.isMinimized() ? 'minimized'
+      : win.isFullScreen() ? 'fullscreen'
+        : win.isMaximized() ? 'maximized' : 'normal',
+    left: x,
+    top: y,
+    width,
+    height,
+    ...(populate ? { tabs: [tabFor(entry)] } : {}),
   };
 }
+
+const tabOf = (shellRef) => tabFor(shellEntry(shellRef));
+const windowOf = (shellRef, populate) => windowFor(shellEntry(shellRef), populate);
 
 // Chrome match patterns, enough for the filters extensions actually pass.
 function matches(pattern, value) {
@@ -108,25 +158,25 @@ function matches(pattern, value) {
 // ---------------------------------------------------------------------------------------
 
 function tabsQuery(senderId, filter = {}) {
-  const current = callerWindow(senderId);
-  let list = liveWindows();
+  const current = callerEntry(senderId);
+  let list = allEntries();
 
   if (filter.currentWindow === true || filter.windowId === WINDOW_ID_CURRENT) {
     list = current ? [current] : [];
   } else if (filter.currentWindow === false) {
-    list = list.filter(s => s !== current);
+    list = list.filter(e => e.win !== current?.win);
   }
   if (typeof filter.windowId === 'number' && filter.windowId >= 0) {
-    list = list.filter(s => s.win.id === filter.windowId);
+    list = list.filter(e => e.win.id === filter.windowId);
   }
   if (filter.lastFocusedWindow === true) {
     const focused = focusedWindow();
-    list = focused ? [focused] : [];
+    list = focused ? [shellEntry(focused)] : [];
   }
   if (filter.active === false) list = [];
-  if (filter.windowType && filter.windowType !== 'normal') list = [];
+  if (typeof filter.windowType === 'string') list = list.filter(e => e.type === filter.windowType);
 
-  let tabs = list.map(tabOf);
+  let tabs = list.map(tabFor);
   if (filter.url) {
     const patterns = Array.isArray(filter.url) ? filter.url : [filter.url];
     tabs = tabs.filter(t => patterns.some(p => matches(p, t.url)));
@@ -139,14 +189,15 @@ function tabsQuery(senderId, filter = {}) {
 }
 
 function tabsGet(tabId) {
-  const found = liveWindows().find(s => s.contentView.webContents.id === tabId);
+  const found = allEntries().find(e => e.page.id === tabId);
   if (!found) throw new Error(`No tab with id: ${tabId}.`);
-  return tabOf(found);
+  return tabFor(found);
 }
 
+// The calling page's own tab. A toolbar popup is not a tab, and Chrome says so too.
 function tabsGetCurrent(senderId) {
-  // A popup is not a tab, which is exactly what Chrome reports here.
-  return undefined;
+  const own = liveExtensionWindows().find(w => w.webContents.id === senderId);
+  return own ? tabFor(extensionEntry(own)) : undefined;
 }
 
 // Extensions open their own web pages (Bitwarden's web vault and help links). ShapeShell is
@@ -162,17 +213,16 @@ function tabsCreate(senderId, props = {}) {
 
 function tabsUpdate(senderId, tabId, props = {}) {
   const target = typeof tabId === 'number'
-    ? liveWindows().find(s => s.contentView.webContents.id === tabId)
-    : callerWindow(senderId);
+    ? allEntries().find(e => e.page.id === tabId)
+    : callerEntry(senderId);
   if (!target) throw new Error(`No tab with id: ${tabId}.`);
-  const wc = target.contentView.webContents;
   if (typeof props.url === 'string' && /^https?:/i.test(props.url)) {
-    // Navigating the Onshape view away on an extension's say-so is not something we do.
+    // Navigating a tab away on an extension's say-so is not something we do.
     shell.openExternal(props.url);
   }
-  if (typeof props.muted === 'boolean') wc.setAudioMuted(props.muted);
+  if (typeof props.muted === 'boolean') target.page.setAudioMuted(props.muted);
   if (props.active === true) target.win.focus();
-  return tabOf(target);
+  return tabFor(target);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -180,19 +230,23 @@ function tabsUpdate(senderId, tabId, props = {}) {
 // ---------------------------------------------------------------------------------------
 
 function windowsGetCurrent(senderId, getInfo = {}) {
-  const current = callerWindow(senderId);
+  const current = callerEntry(senderId);
   if (!current) throw new Error('No current window.');
-  return windowOf(current, getInfo.populate);
+  return windowFor(current, getInfo.populate);
 }
 
-function windowsGet(windowId, getInfo = {}) {
-  const found = liveWindows().find(s => s.win.id === windowId);
+function windowsGet(senderId, windowId, getInfo = {}) {
+  const found = entryFor(senderId, windowId);
   if (!found) throw new Error(`No window with id: ${windowId}.`);
-  return windowOf(found, getInfo.populate);
+  return windowFor(found, getInfo.populate);
 }
 
+// Chrome lists normal and popup windows unless told which types to list.
 function windowsGetAll(getInfo = {}) {
-  return liveWindows().map(s => windowOf(s, getInfo.populate));
+  const types = Array.isArray(getInfo.windowTypes) ? getInfo.windowTypes : null;
+  return allEntries()
+    .filter(e => !types || types.includes(e.type))
+    .map(e => windowFor(e, getInfo.populate));
 }
 
 function windowsGetLastFocused(getInfo = {}) {
@@ -201,8 +255,9 @@ function windowsGetLastFocused(getInfo = {}) {
   return windowOf(focused, getInfo.populate);
 }
 
-// An extension asking for its own page in a window — Bitwarden's popped-out vault. Its own
-// pages get a real window; anything on the web goes to the browser.
+// An extension asking for its own page in a window: Bitwarden's unlock and passkey prompts,
+// and its popped-out vault. Its own pages get a real window; anything on the web goes to the
+// browser. Position is not ours to give: Wayland leaves window placement to the compositor.
 function windowsCreate(extSession, preloadPath, props = {}) {
   const url = String(props.url || '');
   if (/^https?:/i.test(url)) {
@@ -224,24 +279,49 @@ function windowsCreate(extSession, preloadPath, props = {}) {
       sandbox: true,
     },
   });
-  extensionWindows.set(win.id, win);
-  win.on('closed', () => extensionWindows.delete(win.id));
+  // Read now: neither id can be read from a destroyed window.
+  const windowId = win.id;
+  const tabId = win.webContents.id;
+  extensionWindows.set(windowId, win);
+  win.on('closed', () => {
+    extensionWindows.delete(windowId);
+    // Bitwarden learns that its unlock popout closed from tabs.onRemoved, and its passkey
+    // popout from windows.onRemoved.
+    emit('tabs.onRemoved', [tabId, { windowId, isWindowClosing: true }]);
+    emit('windows.onRemoved', [windowId]);
+  });
   win.loadURL(url);
-  return {
-    id: win.id,
-    focused: true,
-    incognito: false,
-    type: 'popup',
-    ...win.getBounds(),
-    tabs: [],
-  };
+
+  const entry = extensionEntry(win);
+  const created = windowFor(entry, true);
+  // The page has not committed yet; Chrome reports where it is going as pendingUrl.
+  if (!created.tabs[0].url) created.tabs[0].pendingUrl = url;
+  emit('windows.onCreated', [windowFor(entry, false)]);
+  emit('tabs.onCreated', [created.tabs[0]]);
+  return created;
 }
 
-function windowsUpdate(windowId, props = {}) {
-  const found = liveWindows().find(s => s.win.id === windowId);
-  const win = found ? found.win : extensionWindows.get(windowId);
-  if (!win) throw new Error(`No window with id: ${windowId}.`);
+// An extension may focus an Onshape window, and nothing more. Chrome would also let it move,
+// resize, minimize or maximize one, but nothing an extension does to the ShapeShell window
+// is wanted, and its size is saved across launches: Bitwarden's unlock popout, taking the
+// Onshape window for its own, set it to 480 px wide. Its own windows it may change freely.
+const refusedGeometry = new Set();
+
+function windowsUpdate(ctx, windowId, props = {}) {
+  const found = entryFor(ctx.senderId, windowId);
+  if (!found) throw new Error(`No window with id: ${windowId}.`);
+  const { win } = found;
   if (props.focused === true) win.focus();
+
+  if (found.type === 'normal') {
+    const refused = ['left', 'top', 'width', 'height', 'state'].filter(k => props[k] != null);
+    if (refused.length && !refusedGeometry.has(ctx.extId)) {
+      refusedGeometry.add(ctx.extId);
+      log(`${ctx.extName} asked to change the Onshape window's ${refused.join(', ')}; ignored (said once per extension)`);
+    }
+    return windowFor(found, false);
+  }
+
   if (props.state === 'minimized') win.minimize();
   if (props.state === 'maximized') win.maximize();
   if (props.state === 'normal') win.restore();
@@ -254,13 +334,13 @@ function windowsUpdate(windowId, props = {}) {
       height: props.height ?? b.height,
     });
   }
-  return found ? windowOf(found, false) : { id: windowId, focused: win.isFocused(), type: 'popup' };
+  return windowFor(found, false);
 }
 
-function windowsRemove(windowId) {
-  // Only windows opened for an extension: an extension may not close the Onshape window.
-  const win = extensionWindows.get(windowId);
-  if (win && !win.isDestroyed()) win.close();
+// Only windows opened for an extension: an extension may not close the Onshape window.
+function windowsRemove(senderId, windowId) {
+  const found = entryFor(senderId, windowId);
+  if (found?.type === 'popup') found.win.close();
 }
 
 // ---------------------------------------------------------------------------------------
@@ -310,12 +390,11 @@ function getContexts(extId, extensionUrl, filter = {}) {
     });
   }
 
-  for (const [winId, win] of extensionWindows) {
-    if (win.isDestroyed()) continue;
+  for (const win of liveExtensionWindows()) {
     const url = win.webContents.getURL();
     if (!url.startsWith(extensionUrl)) continue;
     add({
-      contextId: `${extId}-window-${winId}`,
+      contextId: `${extId}-window-${win.id}`,
       contextType: 'TAB',
       documentId: undefined,
       documentOrigin: extensionUrl,
@@ -323,7 +402,7 @@ function getContexts(extId, extensionUrl, filter = {}) {
       frameId: 0,
       incognito: false,
       tabId: win.webContents.id,
-      windowId: winId,
+      windowId: win.id,
     });
   }
 
@@ -373,16 +452,22 @@ function focusedWindowExists() {
   return liveWindows().some(s => s.win.isFocused());
 }
 
+// The pages in windows opened for extensions, which events reach as they reach popups.
+function extensionWindowPages() {
+  return liveExtensionWindows().map(w => w.webContents);
+}
+
 module.exports = {
   WINDOW_ID_CURRENT,
   WINDOW_ID_NONE,
+  connect,
   focusedWindowExists,
   windowOf,
   registerWindow,
   unregisterWindow,
   liveWindows,
+  extensionWindowPages,
   focusedWindow,
-  callerWindow,
   tabOf,
   framesOf,
   frameIdOf,
@@ -393,12 +478,12 @@ module.exports = {
     'tabs.create': (ctx, props) => tabsCreate(ctx.senderId, props),
     'tabs.update': (ctx, tabId, props) => tabsUpdate(ctx.senderId, tabId, props),
     'windows.getCurrent': (ctx, getInfo) => windowsGetCurrent(ctx.senderId, getInfo),
-    'windows.get': (ctx, windowId, getInfo) => windowsGet(windowId, getInfo),
+    'windows.get': (ctx, windowId, getInfo) => windowsGet(ctx.senderId, windowId, getInfo),
     'windows.getAll': (ctx, getInfo) => windowsGetAll(getInfo),
     'windows.getLastFocused': (ctx, getInfo) => windowsGetLastFocused(getInfo),
     'windows.create': (ctx, props) => windowsCreate(ctx.session, ctx.preloadPath, props),
-    'windows.update': (ctx, windowId, props) => windowsUpdate(windowId, props),
-    'windows.remove': (ctx, windowId) => windowsRemove(windowId),
+    'windows.update': (ctx, windowId, props) => windowsUpdate(ctx, windowId, props),
+    'windows.remove': (ctx, windowId) => windowsRemove(ctx.senderId, windowId),
     'runtime.getContexts': (ctx, filter) => getContexts(ctx.extId, ctx.extensionUrl, filter),
     'webNavigation.getAllFrames': (ctx, details) => webNavigationGetAllFrames(details),
     'webNavigation.getFrame': (ctx, details) => webNavigationGetFrame(details),

@@ -274,7 +274,7 @@ Bitwarden's inline menu, the icon inside a login field and the list under it, no
 - ShapeShell now fires it: `install` the first time an extension loads, `update` with `previousVersion` when its version changes, and nothing otherwise. The version last announced is kept per install key in `extension-prefs.json`; removing an extension forgets it, so a reinstall is an install again.
 - **The worker asks for it rather than being sent it.** Its preload calls `runtime.takeInstalled` when the extension adds its listener. Pushing from the main process failed: Bitwarden adds the listener while its script is still evaluating (~0.4 s), a message sent to a worker in that state is lost, and `getAllRunning()` does not list a starting worker. Only the background context gets it, once, as in Chrome.
 - **An extension installed before this change gets `install` once**, since its first-run setup never ran. For Bitwarden that includes opening its welcome page, bitwarden.com/browser-start, in the default browser, as Chrome does on install.
-- **On that one launch the menu may not appear on a page that is already loading.** Bitwarden's install handler injects its page script with the old setting while it turns the setting on; that script connects just after the reload has retired the existing ones, survives, and the menu's script then finds it and does not start. That is Bitwarden's own race, and ShapeShell hits it only because the install arrives late to a signed-in profile. The next page load or launch injects the menu's script directly: every later launch measured showed the menu, 20 of 20.
+- **On that one launch the menu may not appear on a page that is already loading.** Bitwarden's install handler injects its page script with the old setting while it turns the setting on; that script connects just after the reload has retired the existing ones, survives, and the menu's script then finds it and does not start. That is Bitwarden's own race, and ShapeShell hits it only because the install arrives late to a signed-in profile. The next page load or launch injects the menu's script directly: every later launch measured showed the menu, 20 of 20. The owner saw it once more on 2026-12-12, on the source profile's first launch with this code: no menu on that launch, the menu on the next.
 
 **2. Bitwarden's worker crashed once or twice per launch, and a crash disconnects the page's scripts.** So the menu came and went: it appeared only when a crashed worker had restarted before the field was clicked. The renderer hosting the worker died with `trap int3` (kernel log `traps: ServiceWorker … in electron[62c0ebd…]`), also seen twice in the installed 0.2.0 Flatpak on 2026-12-12. Electron reports nothing for it: the worker goes from running to stopped with no `stopping` and no `render-process-gone`.
 
@@ -290,6 +290,58 @@ Bitwarden's inline menu, the icon inside a login field and the list under it, no
 - `inline-frame-probe`: the iframe mechanism above, and `onInstalled` firing `install` on first load, nothing on a reload, and `update` from 1.0.0 once its copy is raised to 1.0.1. The old code records nothing.
 - `storage-probe`: its worker saves ~1 MB 80 times, the way Bitwarden saves its vault. The old code crashed it in 5 of 5 runs of a bare harness, and in the smoke test it never finished; the fix finishes, hearing 80 and 80 events with the right values, and nothing larger than a few hundred bytes is sent into that worker (3.1 MB on the old code).
 - `api-probe`: each write heard exactly once per event in the worker and the popup, the writer's included. A mutation that sends changes back to the writer reads 2 for every write a context made itself, and 160 in the storage probe.
+
+## Extension windows (0.3.1, 2026-12-12)
+
+Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never closed itself after unlocking. A window ShapeShell opened for an extension was invisible to `chrome.tabs` and `chrome.windows`, and a page inside it took the Onshape window for its own. The owner's recording and the causes are in [the 0.3.1 brief](handoff-0.3.1.md).
+
+**What changed**, in `src/extensions/api-host.js`, plus event delivery in `manager.js`:
+
+- **A window opened by `windows.create` is a Chrome `popup` window holding one tab, the extension page.** The tab id is the page's webContents id, its `index` is 0, and it is `active`.
+  - In that page, `windows.getCurrent` and `tabs.getCurrent` answer with that window and tab.
+  - `tabs.query`, `tabs.get`, `windows.get` and `windows.getAll` know it, and honour `url`, `windowId`, `windowType`, `currentWindow` and `windowTypes`.
+  - Lists put the Onshape windows first, so `[0]` of a `tabs.query({active: true})` is still the Onshape tab.
+- **An extension may focus an Onshape window, and nothing more.** For an Onshape window, `windows.update` ignores geometry and `state`, and logs that once per extension. An extension's own windows keep the whole of `windows.update`.
+- **`windowId` 0 and `WINDOW_ID_CURRENT` mean the caller's current window** in `windows.get`, `update` and `remove`; this is option (a) of the brief. Electron reports every `sender.tab.windowId` as 0, and no window has that id.
+- **Window objects carry Chrome's `left` and `top`, and no `x` or `y`.** `windows.create` returns the window with its tab. It still ignores the position it is asked for.
+- **Opening one fires `windows.onCreated` and `tabs.onCreated`; closing it fires `tabs.onRemoved` and `windows.onRemoved`.** Bitwarden learns from `windows.onRemoved` that its passkey popout was closed, and from `tabs.onRemoved` that its unlock popout was closed while the vault was still locked.
+- **Events and storage changes now reach pages in these windows**, as they reach toolbar popups. This was not in the brief and was found while building. `deliver()`'s comment said it sent to them, but the code covered toolbar popups only, so a popped-out Bitwarden vault never heard about a change its worker made.
+
+**Decided while building:**
+
+- **From a popout, `tabs.query({active: true, currentWindow: true})` returns the popout's own tab, as Chrome does.** Bitwarden expects that answer. In its 2026.11.0 source, a popped-out vault never autofills from the current tab: `currentAutofillTab$` is null in a popout unless the popout was given a `senderTabId`. Its new-item buttons also skip prefilling from the tab when popped out.
+- **A worker's current window stays the focused Onshape window, even while a popout has focus.** No focus events are sent for popouts. In Chrome the popout would become the worker's current window. Here the Onshape page is the only one an extension means to fill, and keeping it means the worker's answers agree with each other. For the same reason, `windows.getLastFocused` and `lastFocusedWindow` still mean the Onshape window.
+
+**Measured:**
+
+- **Fixture.** `npm run smoke-extensions` loads a new `popout-probe` fixture that does what Bitwarden does:
+  - Its worker opens a page in a window, and the page sets the width of the window it believes it is in.
+  - The worker then finds, queries, resizes and closes that window, and a second page closes its own window.
+  - Meanwhile the harness polls the Onshape window's size every 20 ms.
+
+  Of the 22 checks, 18 fail on the 0.3.0 code (the control) and none with the fix. The four that pass on both guard behaviour the fix must keep: the Onshape tab first in `tabs.query({active})`, the worker's current window, focusing the Onshape window, and no window left open. The rest of the smoke run is unchanged, the idle-worker restart included.
+- **Real Bitwarden.** Bitwarden 2026.11.0 ran in a throwaway profile with no account, so nothing was unlocked. Its unlock popout URL was opened through `windows.create`, with the ShapeShell window maximized at 1920×998.
+  - In the popout, `windows.getCurrent` and `tabs.getCurrent` answered with its own window, and both of its `windows.update(…, {width: 480})` calls landed on that window. The maximized window never changed size.
+  - The worker's `windows.get` on the popout, which is its vault-timeout check, answered instead of throwing.
+  - The popout was then closed through the worker's code path. `tabs.query({url})` found it in its window, and `windows.remove` closed it at once, with no `beforeunload` in the way. Bitwarden's worker answered the `tabs.onRemoved` with a query of its own.
+  - `windows.update(0, {focused: true})` focused the Onshape window.
+  - The popout logged no console errors or warnings.
+- **Mutter can undo a resize sent while it is still mapping a window.** On the 0.3.0 code, the popout's `windows.update(<Onshape window>, {width: 450})` returned 450, but the 20 ms poll never saw that size. The worker's resize to 500 a second later stuck. With the fix, the popout's own resize to 450 left it at 400, while a later resize to 460 stuck. In the owner's recording Bitwarden sent two resizes and the window did shrink, so whether one sticks depends on timing. That is why the fixture checks which window an update lands on, not only the size.
+
+- **The owner's real unlock, from source (2026-12-12).** The owner ran this branch with `npm start`, with the window maximized and the vault locked. They clicked Unlock account in the inline menu on the sign-in page and unlocked. The window stayed maximized, Bitwarden's window closed itself, and ShapeShell logged no refused resize.
+- **That run logged six `Uncaught (in promise) Error: Attempting to use a disconnected port object` from Bitwarden's worker, all in the same millisecond. They are harmless.**
+  - A probe reproduces them exactly: a page in a window from `windows.create` sends six messages over a port, `windows.remove` closes the window, and each of the worker's late replies raises this error.
+  - The probe's worker did get `onDisconnect`, so ShapeShell had not lost track of the port.
+  - They are Bitwarden's worker answering a page that has closed, most likely its unlock window, which 0.3.0 never closed.
+  - With no account, closing the popout at any moment from 150 ms to 4 s after opening it logged none, through `windows.remove` or by closing the window.
+
+**Not verified:**
+
+- a second Unlock account click reusing the open popout, which follows from `tabs.query({url})` finding it but was not observed;
+- passkey popouts;
+- the installed Flatpak.
+
+The owner's check is in [the brief](handoff-0.3.1.md#tests).
 
 ## Installing without a browser
 

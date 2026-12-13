@@ -1,6 +1,6 @@
 # 0.3.1 handoff: Bitwarden's popout resizes the ShapeShell window
 
-**Status (2026-12-12):** diagnosed and recorded. Nothing has been built or changed. This file is the brief for the session that builds 0.3.1. Read [CLAUDE.md](../CLAUDE.md) and [the inline-menu section of the extensions plan](extensions-plan.md#the-inline-autofill-menu-2026-12-12) first. After 0.3.1, [0.4.0](extensions-plan.md#040-removing-a-listed-extension-and-telling-the-user) is still extension removal.
+**Status (2026-12-12):** built on `fix/bitwarden-popout-window`, as proposed below, and tested with a fixture and with real Bitwarden in a profile with no account. The owner unlocked for real from source on 2026-12-12: the window stayed maximized and the popout closed itself. It is not yet checked in the Flatpak, and not released. What was built, what was decided where this brief left a choice, and the measurements are in [the extensions plan](extensions-plan.md#extension-windows-031-2026-12-12). The rest of this file is the brief as it was written, for the session that built 0.3.1. Read [CLAUDE.md](../CLAUDE.md) and [the inline-menu section of the extensions plan](extensions-plan.md#the-inline-autofill-menu-2026-12-12) first. After 0.3.1, [0.4.0](extensions-plan.md#040-removing-a-listed-extension-and-telling-the-user) is still extension removal.
 
 ## What the owner saw
 
@@ -85,7 +85,7 @@ All of it is in `src/extensions/api-host.js`, plus fixture and test work.
 
 4. **Report `left`/`top`** in `windowOf` and the `windowsCreate` result, and stop leaking `x`/`y`. `windowsCreate` should keep ignoring position: Wayland gives clients no say in window placement.
 
-**Decide while building: `tabs.query({active:true, currentWindow:true})` called from inside a popout.**
+**Decide while building: `tabs.query({active:true, currentWindow:true})` called from inside a popout.** *Decided: Chrome's answer, the popout's own tab. Bitwarden's source shows a popped-out vault ignores the current tab; see [the plan](extensions-plan.md#extension-windows-031-2026-12-12).*
 - Today it returns the Onshape tab. In the recording, the unlocked popout used it at 23.45 for its vault view, so the popout showed Onshape's logins.
 - Chrome would return the popout's own tab, which agrees with fix 1's `windows.getCurrent`.
 - Chrome's answer is the consistent one. Before settling, check what Bitwarden's popped-out vault shows with it: the toolbar popup's pop-out button is the case that stays open.

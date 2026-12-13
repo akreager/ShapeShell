@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "ShapeShell popout probe",
+  "version": "1.0.0",
+  "description": "Fixture: opens one of its pages in a window the way Bitwarden opens its unlock popout, and records how that window, its tab and the Onshape window answer the tabs and windows APIs.",
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
