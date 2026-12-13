@@ -26,7 +26,7 @@ Known behavior:
 Download `ShapeShell-<version>-x86_64.flatpak` from the [latest release](https://github.com/akreager/ShapeShell/releases/latest), then:
 
 ```bash
-flatpak install --user --bundle ShapeShell-0.3.0-x86_64.flatpak
+flatpak install --user --bundle ShapeShell-0.3.1-x86_64.flatpak
 ```
 
 Installing over an older version keeps your data under `~/.var/app/`, extensions included. If Flatpak refuses because ShapeShell is already installed, add `--reinstall`.

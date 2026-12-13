@@ -335,11 +335,12 @@ Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never 
   - They are Bitwarden's worker answering a page that has closed, most likely its unlock window, which 0.3.0 never closed.
   - With no account, closing the popout at any moment from 150 ms to 4 s after opening it logged none, through `windows.remove` or by closing the window.
 
+- **The owner, in the installed Flatpak (2026-12-12).** A Flatpak built from the fix commit, still versioned 0.3.0, passed the same unlock test. The 0.3.1 release differs from it only in its version.
+
 **Not verified:**
 
 - a second Unlock account click reusing the open popout, which follows from `tabs.query({url})` finding it but was not observed;
-- passkey popouts;
-- the installed Flatpak.
+- passkey popouts.
 
 The owner's check is in [the brief](handoff-0.3.1.md#tests).
 
