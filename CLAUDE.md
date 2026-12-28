@@ -42,6 +42,7 @@ ShapeShell/
 │   ├── desktop.js           # title bar, colours and font on Plasma
 │   ├── screen-lock.js       # hears Plasma's lock screen, for extensions
 │   ├── spacemouse-panel.js  # the SpaceMouse panel's view and IPC
+│   ├── tab-type.js          # the open tab's type, for the window title
 │   ├── chrome/              # toolbar.html, popover.html, preload.js,
 │   │                        #   manage.html + manage-preload.js (Manage Extensions window),
 │   │                        #   spacemouse.html + spacemouse-preload.js (SpaceMouse panel)
@@ -58,7 +59,7 @@ ShapeShell/
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
 │                             #   render-icons, release, ext-survey, test-extensions,
-│                             #   smoke-extensions, smoke-tray, smoke-spacemouse, smoke-launch,
+│                             #   smoke-extensions, smoke-tray, smoke-spacemouse, smoke-title, smoke-launch,
 │                             #   smoke-bridge-reap, tray-client (the desktop's side of the tray icon, for the tests),
 │                             #   run-node-script (+ fixtures/), bridge-patches/ (applied by fetch-bridge)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
@@ -261,7 +262,9 @@ Focus ShapeShell, the deck switches pages. StreamController does it by matching 
 
 Setup, the two silent failure modes that make it look broken, and the verification commands: **[docs/streamdeck.md](docs/streamdeck.md)**.
 
-The one fact that constrains this repo: **the window title is the constant `ShapeShell`** — Electron sets a `BaseWindow` title once from the app name, and unlike a `BrowserWindow` it never syncs the page title, because the content is a `WebContentsView`. So a title regex matches nothing useful, and every Onshape context looks identical to the matcher. Giving `pushState` a `win.setTitle()` is what per-element pages (Part Studio / Assembly / Drawing) would need.
+**The window title is `<type> | <document> | <tab name> — ShapeShell`**, as in `Assembly Studio | Gearbox | Frame — ShapeShell` (2026-12-27; up to 0.3.1 it was the constant `ShapeShell`). `src/tab-type.js` reads the type from Onshape's tab bar, and keeps the old title until it knows the new one, so a deck goes straight from page to page. A tab of another kind, such as a PDF, has no type, and if Onshape changes its tab bar the title just loses it.
+
+**On KDE that takes more than the released StreamController.** 1.5.0-beta.16 does not notice a new title in the same window; upstream's open pull request 669 does, and the owner's fork has it. See [docs/streamdeck.md](docs/streamdeck.md#pages-per-tab-type).
 
 ## Build plan / milestones (in order)
 
@@ -336,8 +339,10 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] The tray keeps sign-ins and nothing else: no page left, the vault locks on time and with the screen, Quit quits — `npm run smoke-tray`, with the old code as its control, and the check real Bitwarden runs, in a profile with no account, 2026-12-27
 - [x] A click on the tray icon brings the window forward from behind another application's, minimized and maximized too, and StreamController's KWin script reports its title as before — real clicks, off-screen, 2026-12-27
 - [x] The SpaceMouse panel shows, saves and applies settings — `npm run smoke-spacemouse`, 2026-12-27
+- [x] The window title starts with the open tab's type and goes straight from one to the next — `npm run smoke-title`, with controls that fail, and real Onshape tabs in the Flatpak with a simulated deck, 2026-12-27
 - [ ] A real vault, unlocked, locks on its own timeout with the window closed — the owner's account
 - [ ] The SpaceMouse panel with the puck in hand — the owner's
+- [ ] A deck page per tab type on the real Stream Deck — the owner's
 - [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof

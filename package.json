@@ -21,6 +21,7 @@
     "smoke-extensions": "bash scripts/run-node-script.sh scripts/smoke-extensions.js",
     "smoke-tray": "bash scripts/run-node-script.sh scripts/smoke-tray.js",
     "smoke-spacemouse": "bash scripts/run-node-script.sh scripts/smoke-spacemouse.js",
+    "smoke-title": "bash scripts/run-node-script.sh scripts/smoke-title.js",
     "fix-sandbox": "bash scripts/fix-sandbox.sh",
     "fetch-bridge": "bash scripts/fetch-bridge.sh",
     "calibrate": "resources/bridge/spacemouse-bridge -calibrate",

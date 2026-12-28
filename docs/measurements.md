@@ -111,6 +111,7 @@ CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Ev
 | Pages left after the window closes | a `BaseWindow` leaves every page of its views running. Closed explicitly, none is left, an open extension popup's included |
 | Tray | the icon appears; clicking it opens a window; a second launch does the same and exits. ~~Clicking it raises a covered window and restores a minimized one~~: that was seen with calls over D-Bus, and real clicks did neither. See [below](#raising-a-window-from-the-tray-2026-12-27) |
 | Leaving | Quit in the tray menu, with no window open, and SIGTERM, with one or without, end the app within 0.3 s, with no bridge or listener left and port 8181 free |
+| Tab type in the title, on a public Onshape document | right for every Part Studio, Assembly and Drawing clicked, inside folders too, 0.1 to 0.23 s after the click |
 | Plasma's Global Menu | Electron binds KWin's `org_kde_kwin_appmenu_manager` and then attaches no menu, with `libdbusmenu-glib` present or not. KWrite, in the same session, attaches its own |
 | SpaceMouse panel, worked with real pointer and key events | a drag, a tick and a typed number each save and reach the running bridge. Keys go to Onshape again after a click, a drag or Enter, and stay in the panel while a number is typed |
 
@@ -123,6 +124,7 @@ CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Ev
 | Hardware WebGL, bridge from the page | GTX 1660 with a 32768 maximum texture size; `200` |
 | SpaceMouse panel | saves to the host's `~/.config/spacemouse-bridge/`, and the bridge re-reads it |
 | Quit, with a window open | everything in the sandbox is gone within 0.3 s, in three runs of three |
+| Tab types, with the owner's StreamController fork packaged too and a simulated deck | opening a document, five tab clicks and leaving it each put the right page on the deck, 0.16 to 0.29 s after a click |
 | Closing the window | the app stays in the tray with no page. About 5 seconds later the portal asks Plasma whether it may (`NotifyBackground`); unanswered, it keeps running |
 
 ### Raising a window from the tray (2026-12-27)
@@ -144,6 +146,6 @@ Real pointer clicks in the same off-screen session, with plasmashell's own panel
 
 So ShapeShell tries `focus()` for 150 ms and then hides and shows the window. With that, a click brought back a covered, a minimized, a maximized and a closed window and so did a choice in the menu. The Flatpak does the same. A second launch from Plasma's launcher needs only `focus()`, since its token arrives.
 
-A window shown anew keeps its icon and its 3D view.
+A window shown anew keeps its icon and its 3D view, and a deck page stays right: the KWin script of the StreamController fork reported the raised window's title and class at once, and the next Onshape tab after that.
 
 An open [KWin issue](https://invent.kde.org/plasma/kwin/-/issues/186) aims to stop letting new windows through without a token. From then on the window will stay behind again, unless Electron has learned to take the one Plasma sends.

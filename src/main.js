@@ -9,6 +9,7 @@ const bridge = require('./bridge');
 const extensions = require('./extensions/manager');
 const { ExtensionPopup } = require('./extensions/popup');
 const { SpaceMousePanel, registerSpaceMouseIpc } = require('./spacemouse-panel');
+const tabType = require('./tab-type');
 
 // ---------------------------------------------------------------------------
 // Chromium switches: NONE, except the one src/desktop.js sets on Plasma.
@@ -248,10 +249,14 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
 
   const contents = contentView.webContents;
 
+  let title = '';
   const pushState = () => {
     if (win.isDestroyed() || chromeView.webContents.isDestroyed() || contents.isDestroyed()) return;
+    // A BaseWindow does not follow its page's title. The desktop shows this one: in Plasma's
+    // title bar and task switcher, and to StreamController, which can match pages on it.
+    win.setTitle(title ? `${title} — ShapeShell` : 'ShapeShell');
     chromeView.webContents.send('shell:state', {
-      title: contents.getTitle(),
+      title,
       // Under a title bar KWin draws, the toolbar fades with it when the window loses focus.
       active: win.isFocused(),
       canGoBack: contents.navigationHistory.canGoBack(),
@@ -266,7 +271,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   });
   win.on('blur', pushState);
 
-  contents.on('page-title-updated', pushState);
+  tabType.follow(contents, (name) => { title = name; pushState(); });
   contents.on('did-navigate', pushState);
   contents.on('did-navigate-in-page', pushState);
   contents.on('did-fail-load', (_e, code, desc, url) => console.error(`[did-fail-load] ${code} ${desc} ${url}`));

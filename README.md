@@ -119,6 +119,7 @@ npm start
 | `npm run smoke-extensions` | Toolbar, popup and Manage Extensions regression test in a real window |
 | `npm run smoke-tray` | Check that closing to the tray keeps sign-ins, and that a vault still locks on time (needs a desktop with a tray) |
 | `npm run smoke-spacemouse` | Check the SpaceMouse panel against the real bridge, with a throwaway settings file |
+| `npm run smoke-title` | Check that the window title starts with the type of the open Onshape tab |
 | `npm run smoke-launch` | Check that `npm start` still puts a window on screen |
 | `npm run smoke-bridge-reap` | Check that a crash-orphaned bridge is cleared on the next launch |
 | `npm run fix-sandbox` | Fix `chrome-sandbox` ownership, for running from source |
@@ -131,7 +132,7 @@ SpaceMouse support comes from [spacemouse_linux_ws](https://github.com/kchellapp
 
 - [CLAUDE.md](CLAUDE.md) — architecture, decisions, measured findings, and the things that will bite you
 - [docs/extensions-plan.md](docs/extensions-plan.md) — how extension support works, and everything measured along the way
-- [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController
+- [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController, down to a page per Onshape tab type
 - [docs/measurements.md](docs/measurements.md) — the measured evidence behind the decisions
 - [docs/backlog.md](docs/backlog.md) — work that is wanted but not scheduled
 - [onshapeAppliance.md](onshapeAppliance.md) — the original handoff spec; several of its decisions were later dropped, so read CLAUDE.md first

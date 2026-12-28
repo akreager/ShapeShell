@@ -1,6 +1,7 @@
 # Stream Deck integration
 
-**StreamController does this job. ShapeShell contributes one thing: a stable `wm_class`.**
+**StreamController does this job. ShapeShell contributes two things: a stable `wm_class`, and a
+window title that starts with the type of the open Onshape tab.**
 
 The original plan (milestone 7) was a bespoke systemd `--user` daemon —
 `python-elgato-streamdeck` reading the keys, `ydotool` emitting Onshape shortcuts, a udev
@@ -10,28 +11,27 @@ of it, on Wayland, and it is packaged. Writing the daemon would have duplicated 
 project to get a worse version of the stretch goal. Verified working end to end on
 2026-09-22; the daemon plan is dropped.
 
-Nothing in this document requires a code change to ShapeShell. It is all user-side setup,
-recorded here because every step of it failed silently the first time.
+The setup below is all on the user's side, recorded here because every step of it failed
+silently the first time.
 
 ## What ShapeShell provides
 
 | | |
 |---|---|
 | `wm_class` | `io.github.akreager.ShapeShell` |
-| Window title | the constant string `ShapeShell` |
+| Window title | `<type> \| <document> \| <tab name> — ShapeShell`; up to 0.3.1 the constant `ShapeShell` |
 
 `app.setDesktopName()` in `src/main.js` is the only thing that sets the Wayland `app_id`,
 and Mutter copies `app_id` straight into `wm_class` for Wayland toplevels
-(`xdg_toplevel_set_app_id` → `meta_window_set_wm_class`). The value is identical for the
-Flatpak and for `npm start`, so one page config follows both.
+(`xdg_toplevel_set_app_id` → `meta_window_set_wm_class`); KWin reports it as the window's
+class too. The value is identical for the Flatpak and for `npm start`, so one page config
+follows both.
 
-The **title never changes**. Electron sets a `BaseWindow`'s title once, from the app name
-(`native_window.cc`: `SetTitle(options.ValueOrDefault(kTitle, Browser::Get()->GetName()))`),
-and nothing in `src/main.js` calls `setTitle`. Only `BrowserWindow` syncs its title from
-page titles; a `WebContentsView` does not, and ShapeShell's content is a
-`WebContentsView`. The Onshape page title you see in the toolbar is drawn by
-`src/chrome/toolbar.html` and never reaches the window manager. **So the title regex must
-be `.*`** — matching on anything else can never fire. See [Not done yet](#not-done-yet).
+**The title follows the open Onshape tab** (2026-12-27), as in
+`Assembly Studio | Gearbox | Frame — ShapeShell`. `src/tab-type.js` makes it, since a
+`BaseWindow` never takes its page's title itself. Outside a document, and on a tab such as a
+PDF, there is no type. So keep `.*` as the title regex for a page that should cover all of
+ShapeShell, and see [Pages per tab type](#pages-per-tab-type) for one page each.
 
 ## How StreamController matches
 
@@ -47,9 +47,14 @@ return class_match and title_match
 - Both must match. A field left blank defaults to `.*`, so wm-class alone is a complete
   configuration.
 - On a focus change it walks every page with auto-change enabled and takes the **first**
-  match whose `decks` list contains that deck's serial.
+  match whose `decks` list contains that deck's serial. Pages are tried in order of file
+  name, ignoring case, so a narrower page needs a name that sorts before the general one.
 
 ## Setup
+
+**On KDE** (Plasma 6.8, StreamController 1.5.0-beta.16, 2026-12-27) steps 1 and 2 don't apply:
+`kde` is a supported environment as it stands. It needs [`kdotool`](https://github.com/jinliu/kdotool)
+installed on the host, which it asks five times a second for the active window.
 
 ### 1. The GNOME Shell extension
 
@@ -125,7 +130,7 @@ grep "window grabber" logs.log
 gdbus call --session --dest org.gnome.Shell \
   --object-path /org/gnome/Shell/Extensions/StreamController \
   --method org.gnome.Shell.Extensions.StreamController.GetAllWindows
-#   want: {"wm_class":"io.github.akreager.ShapeShell","title":"ShapeShell"}
+#   want: {"wm_class":"io.github.akreager.ShapeShell","title":"… — ShapeShell"}
 
 # 3. The page switches. Focus ShapeShell, then read the log.
 #   want: Auto changing page: .../pages/<Page>.json on deck <serial>
@@ -147,14 +152,81 @@ window: take the `id` from its `List` method and call `Activate`.
 - **An empty page still "works".** A page with no `keys` block switches correctly and
   blanks the deck, which looks like a failure.
 
-## Not done yet
+## Pages per tab type
 
-Separate deck pages per Onshape context — Part Studio, Assembly, Drawing, the documents
-list. Matching can only see `wm_class` and the title, and ShapeShell's title is a constant,
-so every Onshape context looks identical today.
+*Built 2026-12-27.* A deck page each for Part Studios, Assemblies, Variable Studios and
+Drawings, chosen by the type at the front of the window title. Give each page ShapeShell's
+wm-class and one of these title rules:
 
-The change would be in the `pushState` closure in `src/main.js`, which already fires on
-`page-title-updated`, `did-navigate` and `did-navigate-in-page` — give the window a title
-like `ShapeShell - <context>` and the existing title regex becomes useful. The open
-question first: whether Onshape's own page title distinguishes those contexts at all, or
-whether it only ever carries the document name. Measure before designing.
+| Page for | Title rule |
+|---|---|
+| Part Studios | `^Part Studio` |
+| Assemblies | `^Assembly Studio` |
+| Variable Studios | `^Variable Studio` |
+| Drawings | `^Drawing` |
+
+The title also knows `Feature Studio` and `Material Library`. The `^` ties the rule to the
+front, where the type is: without it, `Drawing` would also match a Part Studio called
+"Drawing board". Tick the deck on every page, and turn `stay-on-page` off so that the deck
+goes back to the last page chosen by hand when no rule fits. On KDE this needs a
+StreamController with pull request 669; see [below](#what-streamcontroller-needs).
+
+### How ShapeShell knows the type
+
+The owner recorded a session that switched between the types in a real document, with a one-off
+recorder that kept page structure and replaced every name and id.
+
+**What tells the types apart.** Only one thing did so for every type, and it does not depend
+on what the tab is called: the tab's icon name in Onshape's tab bar.
+
+```html
+<tab-list-item class="os-tab-bar-tab active" data-id="<element id>" data-icon-src="partstudio">
+```
+
+| Tab | `data-icon-src` |
+|---|---|
+| Part Studio | `partstudio` |
+| Assembly | `assembly` |
+| Variable Studio | `variable-studio-element` |
+| Drawing | `drawing` |
+| Feature Studio | `feature-studio-element` |
+| Material library | `material-library-element` |
+
+- `src/tab-type.js` finds the tab by the element id in the address, not by `active`: inside a
+  folder of tabs, the folder counts as active too. The bar lists one folder at a time.
+- On a switch the title changes first, then the address, within 10 ms. ShapeShell keeps its old
+  title until it has the new tab's type, usually about 0.1 to 0.2 s after the click, so a deck
+  goes straight from one page to the next. It waits a second at most.
+- When a document first opens the tab bar takes a few seconds, so the title starts without a type.
+- The page title is `<document> | <tab name>`. It holds "Assembly" or "Drawing" only as long as
+  the tab keeps the name Onshape gave it.
+- The address has the same form for every type (`/documents/…/w/…/e/…`), and opening a Variable
+  or Feature Studio sent no request that other tabs don't also send, so neither helps.
+- Onshape can rename that attribute at any time. The title would then just carry no type.
+
+`npm run smoke-title` covers this with a stand-in for Onshape's pages.
+
+### What StreamController needs
+
+On KDE the released version (1.5.0-beta.16) re-checks its pages only when a *different window*
+becomes active (`WatchForActiveWindowChange` compares window ids), so a new title in the same
+window goes unnoticed. [Pull request 669](https://github.com/StreamController/StreamController/pull/669)
+fixes that: a KWin script reports every new title of the front window. It is still open (2026-12-27), but the
+owner's fork has it, in `plasma-fixes` and `layout-scaling`. Packaged as a Flatpak and installed
+with `--user` it runs in place of a released one installed system-wide, with the same pages.
+
+Measured off-screen on 2026-12-27 with ShapeShell's own window, a simulated deck and a page per
+type. Only the title changed; the window kept the focus throughout:
+
+| StreamController | Deck page after a new title |
+|---|---|
+| The fork (`plasma-fixes`, f0ee2c0) | follows in 21 to 24 ms, 7 of 7 |
+| 1.5.0-beta.16 | stays, 0 of 7; follows once another window has been in front |
+| 1.5.0-beta.16, told by a call to its D-Bus method `NotifyForegroundWindow` | follows, 3 of 3 |
+
+With both packaged (ShapeShell's Flatpak and the fork's), clicking tabs of a public Onshape
+document put the right page on the simulated deck 0.16 to 0.29 s after the click.
+
+**Not done:** ShapeShell could call `NotifyForegroundWindow` itself. That works with the released
+version, but the Flatpak needs `--talk-name=com.core447.StreamController`, ShapeShell would have to
+know about StreamController, and the call is redundant once 669 is released.
