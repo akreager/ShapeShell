@@ -21,7 +21,7 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 
 **Naming (2026-09-19).** Renamed from "Onshape Appliance" to **ShapeShell**, app ID `io.github.akreager.ShapeShell`, ahead of a public release on GitHub (`akreager/ShapeShell`). The old name and Onshape's own logo as the icon were trademark risks and would be rejected by Flathub; `com.allen.*` also implied a domain the owner doesn't control. The app ID determines where user data lives (`~/.var/app/<id>/` in Flatpak, `~/.config/ShapeShell/` from source), so it must not change again after people install it. The icon is an original isometric cube with RGB faces (`build/icon.svg`, rasterized by `npm run icons`); it replaced Onshape's logo, which remains in this repo's earlier git history — one reason the public GitHub repo starts from a fresh single commit. The SVG carries an Anthropic-signed C2PA provenance manifest (no personal data); editing the SVG invalidates that signature.
 
-**Unreleased (2026-12-27), for the owner's move to CachyOS and Plasma:** [a system tray](#the-tray), [Plasma's own title bar and colors](#on-plasma), [a choice of where the menu lives](#layouts), [a SpaceMouse panel](#spacemouse-sensitivity), [the open tab's type in the window title](#stream-deck--streamcontroller-not-a-component-of-this-repo), so a Stream Deck can have a page for each, and Bitwarden's vault timeout, which [never ran on time before](docs/extensions-plan.md#alarms-and-the-lock-screen-2026-12-27). Tested off-screen, and as a Flatpak installed into a copy of the Flatpak directory. Still for the owner: a real vault locking on its timeout, and the panel with the puck in hand.
+**Unreleased (2026-12-27), for the owner's move to CachyOS and Plasma:** [a system tray](#the-tray), [Plasma's own title bar and colors](#on-plasma), [a choice of where the menu lives](#layouts), [a SpaceMouse panel](#spacemouse-sensitivity), [the open tab's type in the window title](#stream-deck--streamcontroller-not-a-component-of-this-repo), so a Stream Deck can have a page for each, and Bitwarden's vault timeout, which [never ran on time before](docs/extensions-plan.md#alarms-and-the-lock-screen-2026-12-27). Tested off-screen, as a Flatpak installed into a copy of the Flatpak directory, and by the owner in the installed Flatpak: their own vault locking on its timeout, the panel with the puck in hand, and the deck pages.
 
 ## Locked decisions — do not re-litigate
 
@@ -357,9 +357,9 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] Tray, colors, panel and lock screen in the Flatpak on CachyOS and Plasma 6.8 — off-screen, in a copy of the Flatpak directory, 2026-12-27
 - [x] Real Bitwarden locks, restarts itself, unlocks and locks again, with no error: on its timeout with the window closed, by hand, with the screen, and after its popup closes — an account made up in the test, on a stand-in for its servers, 2026-12-27
 - [x] The owner's own vault locks on its timeout, after 1 minute — owner, 2026-12-27, in the build that then showed two errors
-- [ ] The same without the errors, and with the window closed — the owner's account
-- [ ] The SpaceMouse panel with the puck in hand — the owner's
-- [ ] A deck page per tab type on the real Stream Deck — the owner's
+- [x] The same without the errors, and with the window closed — owner, 2026-12-27, in the installed Flatpak with the fix
+- [x] The SpaceMouse panel with the puck in hand — owner, 2026-12-27
+- [x] A deck page per tab type on the real Stream Deck — owner, 2026-12-27, with StreamController's pull request 669
 - [ ] Flatpak on a non-NVIDIA GPU — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof

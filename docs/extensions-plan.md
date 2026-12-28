@@ -378,7 +378,7 @@ The code before the fix raised the first error after the 1-minute timeout and af
 
 To build such a test again: `config`, `prelogin`, `connect/token` and `sync` are enough, with one security stamp in all of them. `sync` must also return the key id Bitwarden posts to `accounts/key-management/user-key-id`. Without it Bitwarden sets its key again without end, and one **Lock now** in about a hundred came to nothing.
 
-**Still for the owner:** the same with their own vault and no error.
+**The owner's own vault** locks on its timeout without an error too, in the installed Flatpak with the fix (2026-12-27).
 
 ## Installing without a browser
 

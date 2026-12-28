@@ -225,7 +225,9 @@ type. Only the title changed; the window kept the focus throughout:
 | 1.5.0-beta.16, told by a call to its D-Bus method `NotifyForegroundWindow` | follows, 3 of 3 |
 
 With both packaged (ShapeShell's Flatpak and the fork's), clicking tabs of a public Onshape
-document put the right page on the simulated deck 0.16 to 0.29 s after the click.
+document put the right page on the simulated deck 0.16 to 0.29 s after the click. The owner then
+tried it on the real Stream Deck, with their fork: every page came up as it should when changing
+between tab types (2026-12-27).
 
 **Not done:** ShapeShell could call `NotifyForegroundWindow` itself. That works with the released
 version, but the Flatpak needs `--talk-name=com.core447.StreamController`, ShapeShell would have to
