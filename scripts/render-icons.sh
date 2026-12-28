@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rasterise build/icon.svg into every size the packages need.
+# Rasterize build/icon.svg into every size the packages need.
 # Usage: bash scripts/render-icons.sh [path/to/new-icon.svg]
 #   With an argument, that SVG is first copied over build/icon.svg.
 #
@@ -22,7 +22,7 @@ render() { # render <size> <out.png>
     # Absolute paths: the Inkscape snap resolves relative paths against $HOME, not cwd.
     inkscape --export-type=png --export-filename="$2" -w "$1" -h "$1" "$ROOT/build/icon.svg" >/dev/null 2>&1
   else
-    echo "Need rsvg-convert (librsvg2-bin) or inkscape to rasterise the icon." >&2
+    echo "Need rsvg-convert (librsvg2-bin) or inkscape to rasterize the icon." >&2
     exit 1
   fi
 }

@@ -10,8 +10,8 @@
 #
 # Every scripts/bridge-patches/*.patch is applied on top of the pin, in name order, until
 # upstream has the change. 0001 stops a SpaceNavigator's model drifting after the puck is
-# let go: the kernel drops its re-centred (all-zero) reports, so the bridge now treats
-# motion that has not been refreshed for 40 ms as a centred puck. 0002 adds what the
+# let go: the kernel drops its re-centered (all-zero) reports, so the bridge now treats
+# motion that has not been refreshed for 40 ms as a centered puck. 0002 adds what the
 # SpaceMouse panel needs: a dead zone for rotation, axis swaps and inversions, a zoom speed
 # for perspective views, and re-reading the settings on SIGHUP. A pin override that already
 # contains a patch fails here; delete the patch when the pin moves past it.

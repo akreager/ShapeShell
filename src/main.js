@@ -56,7 +56,7 @@ const TOOLBAR_BG = '#252526';
 const CORNER_RADIUS = desktop.drawsTitleBars ? 0 : 8;
 const POPUP_RADIUS = desktop.drawsTitleBars ? 5 : 8;
 
-// The window's title bar. Plasma draws its own, with the user's buttons, colours and title
+// The window's title bar. Plasma draws its own, with the user's buttons, colors and title
 // bar actions, for any window that does not opt out. Elsewhere the toolbar is the title bar,
 // with native window buttons drawn over it by the browser process. Verified on GNOME: the
 // overlay follows org.gnome.desktop.wm.preferences button-layout, including left-side
@@ -210,7 +210,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
 
   // Z-order is load-bearing. The toolbar sits BELOW the content view and extends
   // 2*radius past the seam, so the content view's (unavoidably uniform) rounded TOP
-  // corners reveal toolbar colour rather than see-through notches. The popover is on
+  // corners reveal toolbar color rather than see-through notches. The popover is on
   // top of both because it must overlay Onshape.
   for (const view of [chromeView, contentView, popoverView]) if (view) win.contentView.addChildView(view);
 
@@ -377,9 +377,9 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
 let manage = null;
 
 // The page follows the desktop's light/dark preference through prefers-color-scheme; the
-// title strip behind the native window buttons is ours to colour, so it follows the same
+// title strip behind the native window buttons is ours to color, so it follows the same
 // preference. The buttons themselves are still drawn natively, in the user's layout. Under
-// Plasma's own title bar there is no strip, and the page takes the desktop's colours.
+// Plasma's own title bar there is no strip, and the page takes the desktop's colors.
 function manageColors() {
   const own = desktop.colors();
   if (own) return { bg: own.window, chrome: own.window, symbol: own.text };
@@ -542,9 +542,9 @@ function registerManageIpc() {
   // In the Flatpak the chooser is the xdg-desktop-portal one, which is why the app needs no
   // home-directory access to install from a file.
   ipcMain.handle('manage:install-unsupported', async (event, folder) => {
-    if (!fromManage(event)) return { cancelled: true };
+    if (!fromManage(event)) return { canceled: true };
     const { canceled, filePaths } = await dialog.showOpenDialog(manage.win, installDialogOptions(folder === true));
-    if (canceled || filePaths.length === 0) return { cancelled: true };
+    if (canceled || filePaths.length === 0) return { canceled: true };
     try {
       const result = await extensions.installFromPath(filePaths[0], { allowUnsupported: true });
       return { name: result.name, version: result.version, supported: result.supported };
@@ -598,7 +598,7 @@ function act(shellRef, verb) {
 // An HTML popover rather than a native Menu: native menus on Linux are strictly vertical
 // lists — `header`/`palette` row types are macOS-only — so the back/reload/forward icon
 // row is not expressible natively. It also sidesteps native popup positioning entirely,
-// which is where the cropped-in-fullscreen behaviour lives.
+// which is where the cropped-in-fullscreen behavior lives.
 function registerIpc() {
   // `anchor` is where the clicked button wants what it opens: see layouts.place.
   ipcMain.on('shell:open-menu', (event, anchor) => {

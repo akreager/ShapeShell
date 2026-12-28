@@ -20,7 +20,7 @@
 // property on the API tree comes back as an inert stub instead of undefined: every read
 // yields another stub, calls resolve to undefined, and addListener does nothing. Execution
 // then continues past the first missing API, so one run finds all of them. Errors that
-// follow a stub are artefacts (the stub returned undefined where data was expected).
+// follow a stub are artifacts (the stub returned undefined where data was expected).
 (() => {
   if (globalThis.__extSurveyInstalled) return;
   globalThis.__extSurveyInstalled = true;

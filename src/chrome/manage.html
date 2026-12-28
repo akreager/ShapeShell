@@ -9,7 +9,7 @@
      so it borrows no desktop's ornaments. The system font, the system's light/dark choice
      and natively drawn window buttons do the fitting in. The accent is fixed: Chromium on
      Linux does not reliably map CSS AccentColor to the desktop theme. On Plasma, though,
-     src/desktop.js supplies the desktop's own colours and font as --desktop-*. */
+     src/desktop.js supplies the desktop's own colors and font as --desktop-*. */
   :root {
     color-scheme: light dark;
     --bg: var(--desktop-window, light-dark(#f6f6f7, #252526));
@@ -193,7 +193,7 @@
   };
 
   const mb = n => (n / 1048576).toFixed(1);
-  // A stable colour per name for extensions with no loaded icon to show.
+  // A stable color per name for extensions with no loaded icon to show.
   const tint = (name) => {
     let h = 0;
     for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360;
@@ -370,7 +370,7 @@
     statusLine.className = '';
     statusLine.textContent = '';
     const result = await api.installUnsupported(pendingFolder);
-    if (result.cancelled) return;
+    if (result.canceled) return;
     if (result.error) {
       statusLine.className = 'err';
       statusLine.textContent = `Not installed: ${result.error}`;

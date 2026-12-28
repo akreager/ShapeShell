@@ -68,7 +68,7 @@ function checkBasics(manifest) {
 }
 
 /**
- * A manifest's human-readable name. Store extensions usually localise it ("__MSG_extName__"),
+ * A manifest's human-readable name. Store extensions usually localize it ("__MSG_extName__"),
  * so the default locale's messages are consulted; `readFile(rel)` returns a file's text or null.
  */
 function displayName(manifest, readFile) {

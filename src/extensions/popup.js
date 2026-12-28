@@ -88,7 +88,7 @@ class ExtensionPopup {
         nodeIntegration: false,
         sandbox: true,
         // Reports the page's own content size, which is how the popup gets Chrome's
-        // size-to-content behaviour instead of a fixed guess.
+        // size-to-content behavior instead of a fixed guess.
         enablePreferredSizeMode: true,
       },
     });

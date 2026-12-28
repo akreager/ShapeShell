@@ -72,7 +72,7 @@ All of it is in `src/extensions/api-host.js`, plus fixture and test work.
    - `callerWindow(senderId)` resolves a sender inside an extension window to that window. That fixes `windows.getCurrent`, and with it the resize.
    - `tabs.getCurrent` returns that window's tab.
    - `tabs.query` appends extension-window tabs **after** the Onshape tabs. Bitwarden's worker often takes `[0]` from `tabs.query({active:true})`, so the order matters.
-   - `tabs.query` honours `windowType` (`normal` / `popup`), `windowId`, `url` and `currentWindow` for them.
+   - `tabs.query` honors `windowType` (`normal` / `popup`), `windowId`, `url` and `currentWindow` for them.
    - `windows.get`, `windows.getAll` (with `windowTypes`) and `tabs.get` know them.
 
 2. **Never let an extension move, resize or change the state of an Onshape window.** In `windowsUpdate`, a window from `liveWindows()` takes only `focused: true`; geometry and `state` are ignored, logged once. Extension windows keep full `windows.update`. Chrome would allow it, but nothing an extension does to the ShapeShell window is wanted, and the result is saved across launches. `windows.remove` already refuses Onshape windows on the same grounds.

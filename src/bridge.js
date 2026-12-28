@@ -89,7 +89,7 @@ let startedAt = 0;
 
 // Linux does not kill child processes when their parent dies, so a crash (or SIGKILL)
 // leaves the bridge running and holding port 8181. Reap our own leftover before
-// spawning. The executable is checked before signalling, because a bare pid from a
+// spawning. The executable is checked before signaling, because a bare pid from a
 // previous boot may since have been reused by an unrelated process. It is checked
 // against the path recorded at spawn, not today's: an AppImage mounts at a new
 // /tmp/.mount_* path on every launch, and its orphan keeps running from the old one.

@@ -116,12 +116,12 @@ StreamController stopped, or set it in the UI and then **re-select the deck in t
 list** — a regex edit does not take effect until you do
 ([issue #426](https://github.com/StreamController/StreamController/issues/426)).
 
-Restart StreamController afterwards so it re-runs `init_integration`.
+Restart StreamController afterward so it re-runs `init_integration`.
 
 ## Verifying
 
 ```sh
-# 1. The grabber initialised. Log: ~/.var/app/com.core447.StreamController/data/logs/logs.log
+# 1. The grabber initialized. Log: ~/.var/app/com.core447.StreamController/data/logs/logs.log
 grep "window grabber" logs.log
 #   want: Initializing window grabber for environment: gnome under server: wayland
 #   bad:  Unsupported environment: ubuntu:gnome with server: wayland

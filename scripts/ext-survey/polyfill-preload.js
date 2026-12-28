@@ -5,7 +5,7 @@
 // the pristine tree. Registered for extension service workers via
 // ses.registerPreloadScript({ type: 'service-worker' }) and set as the webPreferences
 // preload of extension popup windows. Everything here is an inert placeholder; real
-// behaviour (webNavigation from main-process frame events, and so on) is phase 2.
+// behavior (webNavigation from main-process frame events, and so on) is phase 2.
 
 const { contextBridge } = require('electron');
 

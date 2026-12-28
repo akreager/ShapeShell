@@ -616,7 +616,7 @@ const usesIdle = extension => Boolean(extension.manifest?.permissions?.includes(
 // API host plumbing
 // ---------------------------------------------------------------------------------------
 
-// A call is honoured only for an extension we actually loaded.
+// A call is honored only for an extension we actually loaded.
 async function dispatch(senderId, extId, method, args) {
   const entry = state.get(extId);
   if (!entry) throw new Error('Unknown extension');
@@ -693,7 +693,7 @@ function deliver(entry, channel, args, { hold = false, ...from } = {}) {
     });
   if (workers.length === 0 && entry.hasWorker && !from.worker) wake();
   for (const { worker } of workers) {
-    // A worker that is stopping is still listed as running, but cannot be held any more. Woken,
+    // A worker that is stopping is still listed as running, but cannot be held anymore. Woken,
     // the extension gets a new one as soon as that has stopped.
     try { sendToWorker(worker, channel, args, hold); } catch { wake(); }
   }

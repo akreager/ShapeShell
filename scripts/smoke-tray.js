@@ -81,7 +81,7 @@ async function storedVault(ses) {
 }
 
 // Resolves while the vault's worker is stopping: it is still listed as running then, but takes
-// nothing any more. Chromium does this after 30 idle seconds; DevTools can ask for it.
+// nothing anymore. Chromium does this after 30 idle seconds; DevTools can ask for it.
 async function whileStopping(ses) {
   const win = new BrowserWindow({ show: false, webPreferences: { session: ses } });
   await win.loadURL(`chrome-extension://${action('ShapeShell vault probe').id}/report.html`);

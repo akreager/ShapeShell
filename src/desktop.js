@@ -3,11 +3,11 @@
 // Fits ShapeShell's own chrome to the desktop it runs on.
 //
 // Plasma draws a real title bar for a window that asks for one, so there ShapeShell asks,
-// and its toolbar sits under that bar the way a KDE application's does: in the same colours
+// and its toolbar sits under that bar the way a KDE application's does: in the same colors
 // and font. GNOME draws no title bars for anyone, so there the toolbar stays the title bar
-// (see createShellWindow), and every page keeps the colours written in its own CSS.
+// (see createShellWindow), and every page keeps the colors written in its own CSS.
 //
-// The colours come from the desktop portal, which hands out KDE's settings inside the
+// The colors come from the desktop portal, which hands out KDE's settings inside the
 // Flatpak too, with no extra permission. gdbus asks for them (8 ms), so there is no D-Bus
 // library to ship; the Flatpak runtime has it.
 
@@ -37,7 +37,7 @@ function readSettings() {
       '--object-path', '/org/freedesktop/portal/desktop',
       '--method', 'org.freedesktop.portal.Settings.ReadAll', "['org.kde.kdeglobals.*']",
     ], { timeout: 3000, maxBuffer: 1 << 20 }, (error, stdout) => {
-      if (error) console.error('[desktop] could not read the desktop colours:', error.message);
+      if (error) console.error('[desktop] could not read the desktop colors:', error.message);
       resolve(error ? null : parse(stdout));
     });
   });
@@ -52,7 +52,7 @@ function parse(text) {
   return groups;
 }
 
-// KDE writes a colour as "41,44,48", with an alpha at times, or as "#292c30".
+// KDE writes a color as "41,44,48", with an alpha at times, or as "#292c30".
 function hex(value) {
   if (/^#[0-9a-f]{6}$/i.test(value || '')) return value.toLowerCase();
   const parts = (value || '').split(',').slice(0, 3).map(Number);
@@ -78,8 +78,8 @@ function colorsFrom(groups) {
     good: pick('Colors:Window', 'ForegroundPositive') || text,
     warn: pick('Colors:Window', 'ForegroundNeutral') || text,
     bad: pick('Colors:Window', 'ForegroundNegative') || text,
-    // KWin's own title bar colours. A scheme without header colours uses the older ones, and
-    // the portal leaves out a header's inactive colour, which in KDE's schemes is the window's.
+    // KWin's own title bar colors. A scheme without header colors uses the older ones, and
+    // the portal leaves out a header's inactive color, which in KDE's schemes is the window's.
     header: hasHeader ? pick('Colors:Header', 'BackgroundNormal') : pick('WM', 'activeBackground') || window,
     headerText: (hasHeader ? pick('Colors:Header', 'ForegroundNormal') : pick('WM', 'activeForeground')) || text,
     headerInactive: hasHeader ? window : pick('WM', 'inactiveBackground') || window,
@@ -94,7 +94,7 @@ function fontFrom(groups) {
   return { family: family.replace(/["\\]/g, ''), points: points > 0 && points < 40 ? points : 10 };
 }
 
-// Every page of ours maps these onto its own variables, and falls back to its own colours
+// Every page of ours maps these onto its own variables, and falls back to its own colors
 // where they are missing. KWin's title bar carries the title, so ours goes.
 function stylesheet(groups) {
   if (!drawsTitleBars) return '';
@@ -118,7 +118,7 @@ function stylesheet(groups) {
   return `:root { ${variables.join(' ')} } .titlebar { display: none !important; } .title { visibility: hidden; }`;
 }
 
-/** Reads the desktop's colours, and passes them on if they changed. */
+/** Reads the desktop's colors, and passes them on if they changed. */
 async function refresh() {
   if (!drawsTitleBars) return;
   const groups = await readSettings();
@@ -140,7 +140,7 @@ async function insert(contents) {
   } catch { /* the page went away or navigated; dom-ready inserts it again */ }
 }
 
-/** Keeps one of ShapeShell's own pages in the desktop's colours. Never the Onshape page. */
+/** Keeps one of ShapeShell's own pages in the desktop's colors. Never the Onshape page. */
 function dress(contents) {
   if (!drawsTitleBars) return;
   pages.set(contents, null);
@@ -151,8 +151,8 @@ function dress(contents) {
   contents.once('destroyed', () => pages.delete(contents));
 }
 
-// A light/dark switch announces itself, up to 10 ms before the portal has the new colours
-// (measured), so they are read a moment later. Any other change of colour scheme is picked up
+// A light/dark switch announces itself, up to 10 ms before the portal has the new colors
+// (measured), so they are read a moment later. Any other change of color scheme is picked up
 // when a ShapeShell window next takes focus, since the user was in System Settings to make it.
 if (drawsTitleBars) {
   let timer = null;

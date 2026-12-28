@@ -34,7 +34,7 @@ function render(report) {
   w(`Electron ${report.electron} (Chromium ${report.chrome}), ${report.when}.`);
   w('');
   w({
-    stub: 'Stub mode: missing namespaces were replaced with inert stubs so execution could continue. Errors downstream of a stub are artefacts.',
+    stub: 'Stub mode: missing namespaces were replaced with inert stubs so execution could continue. Errors downstream of a stub are artifacts.',
     preload: 'Preload mode: extension code pristine apart from the measuring shim; missing namespaces supplied by scripts/ext-survey/polyfill-preload.js.',
   }[report.mode] || 'Raw mode: the extensions ran exactly as Electron would run them.');
   if (report.noShim) {

@@ -7,7 +7,7 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 ## Features
 
 - Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, SpaceMouse, extensions, Quit)
-- **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colours and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
+- **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colors and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
 - **Makes room for Onshape** — on Plasma, the toolbar can be a bar at the side instead, or its menu can move to the tray icon. See [Layout](#layout)
 - **Stays in the system tray** when you close the window, so Onshape and Bitwarden are still signed in when you open it again. Their own timeouts keep running, as they would in a browser
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
@@ -81,7 +81,7 @@ flatpak run --command=/app/lib/io.github.akreager.ShapeShell/resources/bridge/sp
 
 Then open the menu and choose **SpaceMouse…** to set the speeds, the dead zones, and which axes are swapped or inverted. Changes apply at once, so you can try them with the puck while the panel is open.
 
-The settings live in `~/.config/spacemouse-bridge/config.json`. One worth knowing that the panel doesn't show: lower `curve` toward 1.0 for more response near centre. A change made in the file applies on the next launch.
+The settings live in `~/.config/spacemouse-bridge/config.json`. One worth knowing that the panel doesn't show: lower `curve` toward 1.0 for more response near center. A change made in the file applies on the next launch.
 
 ## Building from source
 
