@@ -58,7 +58,7 @@ Measured 2026-09-19 on Electron 44.4.1 (Chromium 152.0.7977.78) with `npm run ex
 | **Bitwarden as shipped does not start.** Its service worker reads `chrome.webNavigation.onCommitted` at top level, Electron has no `webNavigation`, and registration fails with status 15. The popup then shows a spinner forever. | raw mode |
 | **Its full startup gap list** is `webNavigation`, `contextMenus`, `commands`, `permissions`, `sidePanel`, `notifications` (absent), and `tabs.getCurrent` (missing from a partial `tabs`). Electron warns at load that `contextMenus`, `sidePanel`, `webNavigation`, `notifications` and `privacy` are unknown permissions. | stub mode |
 | **The preload route works.** A service-worker preload runs before the extension's worker script, and `executeInMainWorld` can add namespaces to its `chrome`. The guard has to live inside the main-world function: the preload realm has no `location`. | preload mode |
-| **Electron exposes more than it documents.** `action` (complete, including `setBadgeText`, `setIcon`, `openPopup` and `onClicked`), `alarms`, `idle`, `offscreen`, `clipboard`, `dom`, `storage.session`, `runtime.getContexts`, and `tabs.get`, `onUpdated`, `onActivated` and `onRemoved`. It does not expose `windows`, `webNavigation`, `contextMenus`, `commands`, `permissions`, `notifications`, `sidePanel`, `privacy`, or `tabs.create`, `remove`, `getCurrent` and `captureVisibleTab`. | surface dump |
+| **Electron exposes more than it documents.** `action` (complete, including `setBadgeText`, `setIcon`, `openPopup` and `onClicked`), `alarms`, `idle` (both defined but never fired, found 2026-12-27: see [below](#alarms-and-the-lock-screen-2026-12-27)), `offscreen`, `clipboard`, `dom`, `storage.session`, `runtime.getContexts`, and `tabs.get`, `onUpdated`, `onActivated` and `onRemoved`. It does not expose `windows`, `webNavigation`, `contextMenus`, `commands`, `permissions`, `notifications`, `sidePanel`, `privacy`, or `tabs.create`, `remove`, `getCurrent` and `captureVisibleTab`. | surface dump |
 | **Content-script worlds behave like Chrome.** MAIN-world scripts run, and the page can see their globals. The ISOLATED world is separate. `include_globs` is honored: a non-matching script did not run. | `fixtures/content-worlds` |
 | **Electron will not load a `.crx`.** The install pipeline must unpack it. Store CRXs also carry no `key` in `manifest.json`, so the unpacked ID is path-derived unless we add one. | Electron docs; Bitwarden manifest |
 | **Loading into in-memory sessions throws.** `persist:onshape` is persistent, so this is fine. MV3 service workers run with `sandbox: true`. | Electron docs; every run |
@@ -343,6 +343,25 @@ Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never 
 - passkey popouts.
 
 The owner's check is in [the brief](handoff-0.3.1.md#tests).
+
+## Alarms and the lock screen (2026-12-27)
+
+**Up to 0.3.1, Bitwarden's vault timeout did not run on time.** Electron 44.4.1 defines `chrome.alarms` and `chrome.idle`, takes the calls, and never fires `alarms.onAlarm` or `idle.onStateChanged`: not with the worker awake, asleep or restarted. Phase 0 recorded both as working, because the survey only looked at what was defined.
+
+Bitwarden depends on both. It checks its timeout every 10 seconds, for the first minute of its worker's life from `setInterval` and after that only from alarms. It locks "on system lock" from `idle`. So an unlocked vault stayed unlocked until its worker happened to restart. Found while building the tray, which would have made it matter far more: the owner's condition for the tray was that it must not get around Bitwarden's timeout or Onshape's.
+
+**What changed:**
+
+- **`src/extensions/alarms.js` is `chrome.alarms`**, run by the main process: `create`, `get`, `getAll`, `clear`, `clearAll` and `onAlarm`, with Chrome's 30-second floor for installed extensions. Alarms are kept in memory, and extensions set theirs again at startup. The clock is read at least every 30 seconds, so an alarm that came due while the computer slept fires at most that late after it wakes.
+- **`src/screen-lock.js` listens for Plasma's lock screen** and sends `idle.onStateChanged` with `locked` or `active`, never `idle`. It runs only while an extension with the `idle` permission is loaded.
+- **Both events wake a sleeping worker and hold it open for 5 seconds.** A message does not keep a worker alive the way a Chrome event does.
+
+**Measured:**
+
+- **Real Bitwarden (2026.11.2, no account, the window closed 6 seconds in).** Its timeout check ran every 10 seconds for all 81 seconds watched. Without the change it ran for the last time at 51 seconds.
+- **A real Plasma lock**, in a private KWin session, reached the listener as `locked`. The unlock was not seen there. In the Flatpak the listener hears both, through `--talk-name=org.freedesktop.ScreenSaver`, and nothing once that permission is taken away.
+
+**Not verified:** a real vault locking on its own timeout. That needs the owner's account.
 
 ## Installing without a browser
 

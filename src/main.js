@@ -3,6 +3,7 @@
 const { app, BaseWindow, WebContentsView, Menu, dialog, session, shell, ipcMain, nativeTheme } = require('electron');
 const path = require('node:path');
 const desktop = require('./desktop');
+const screenLock = require('./screen-lock');
 const windowState = require('./window-state');
 const bridge = require('./bridge');
 const extensions = require('./extensions/manager');
@@ -630,6 +631,7 @@ function main() {
 
   app.on('before-quit', bridge.stop);
   app.on('will-quit', bridge.stop);
+  app.on('will-quit', screenLock.stop);
 
   app.whenReady().then(async () => {
     const ses = session.fromPartition(PARTITION);

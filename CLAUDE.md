@@ -40,13 +40,15 @@ ShapeShell/
 ├── src/
 │   ├── main.js              # Electron main process
 │   ├── desktop.js           # title bar, colours and font on Plasma
+│   ├── screen-lock.js       # hears Plasma's lock screen, for extensions
 │   ├── chrome/              # toolbar.html, popover.html, preload.js,
 │   │                        #   manage.html + manage-preload.js (Manage Extensions window)
 │   ├── extensions/          # manager.js (loading + chrome.action state), api-host.js
 │   │                        #   (tabs/windows/webNavigation), popup.js (action popup host),
 │   │                        #   preload.js (in-extension shim), install.js + allowlist.js
 │   │                        #   + allowlist.json + crx.js + zip.js (install pipeline),
-│   │                        #   updates.js (store update check + downloads)
+│   │                        #   updates.js (store update check + downloads),
+│   │                        #   alarms.js (chrome.alarms, which Electron never fires)
 │   ├── bridge.js            # spawns/stops the bridge, pins its TLS cert
 │   └── window-state.js      # window bounds persistence
 ├── resources/
@@ -190,7 +192,7 @@ Verified on built packages: the bundled bridge is used, not the repo copy (`read
 
 *Icon sizes:* the hicolor theme indexes 16–512 but **not 1024×1024**, so a lone 1024px icon installs somewhere GNOME never looks. `linux.icon` points at `build/icons/` (16, 24, 32, 48, 64, 128, 256, 512), rendered from `build/icon.svg`.
 
-**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, and read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated). It was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (re-checked 2026-10-31 and still current; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
+**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated), and one bus name, `org.freedesktop.ScreenSaver`, to hear the lock screen. The settings folder was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (re-checked 2026-10-31 and still current; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
 
 **The Flatpak is verified end to end** ([2026-09-18 for 0.1.0](docs/measurements.md#flatpak-end-to-end-2026-09-18), [2026-09-26 for 0.2.0's extensions](docs/extensions-plan.md#phase-5-results-flatpak)): hardware WebGL inside the sandbox, Chromium's sandbox on, no X11 under Wayland, no home directory access, the bundled bridge binding 8181 with host calibration applied, cert pinning answering 200 from the page, and the desktop file and icons exported. Flatpak lists `x11` in the metadata whenever `fallback-x11` is declared, then withholds it at runtime under Wayland, so that entry is not a hole.
 

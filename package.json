@@ -85,7 +85,8 @@
         "--device=dri",
         "--share=network",
         "--filesystem=/run/spnav.sock",
-        "--filesystem=xdg-config/spacemouse-bridge:create"
+        "--filesystem=xdg-config/spacemouse-bridge:create",
+        "--talk-name=org.freedesktop.ScreenSaver"
       ]
     }
   },
