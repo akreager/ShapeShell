@@ -466,14 +466,14 @@ test('a refused first install leaves nothing behind', () => {
 
 console.log('\nInstalling an unsupported extension (after the warning)');
 
-test('an unlisted CRX installs as unsupported, named from its localised manifest', () => {
+test('an unlisted CRX installs as unsupported, named from its localized manifest', () => {
   const dir = path.join(TMP, 'install-unsupported-crx');
   const buf = crxWith({ name: '__MSG_appName__', default_locale: 'en', manifest_version: 2 }, [
-    { name: '_locales/en/messages.json', data: JSON.stringify({ appName: { message: 'Localised Name' } }) },
+    { name: '_locales/en/messages.json', data: JSON.stringify({ appName: { message: 'Localized Name' } }) },
   ]);
   const result = install.install(writeCrx('unsupported.crx', buf), dir, { allowlist: EMPTY_LIST, allowUnsupported: true });
   assert.equal(result.supported, false);
-  assert.equal(result.name, 'Localised Name');
+  assert.equal(result.name, 'Localized Name');
   const { ready } = install.verifyInstalled(dir, { allowlist: EMPTY_LIST });
   assert.equal(ready.length, 1, 'an unsupported extension should keep loading with no list entry');
 });

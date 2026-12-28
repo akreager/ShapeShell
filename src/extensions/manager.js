@@ -18,6 +18,8 @@ const EventEmitter = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const apiHost = require('./api-host');
+const { Alarms } = require('./alarms');
+const screenLock = require('../screen-lock');
 const installer = require('./install');
 const allowlistModule = require('./allowlist');
 const updates = require('./updates');
@@ -212,6 +214,7 @@ async function loadUnpacked(dir, key = null) {
     prefs.installedVersions[recordKey] = extension.version;
     writePrefs();
   }
+  if (usesIdle(extension)) screenLock.watch(onScreenLock);
   emitter.emit('changed');
   return extension;
 }
@@ -378,6 +381,7 @@ function loadedByKey(key) {
 function unloadKey(key) {
   const entry = loadedByKey(key);
   if (!entry) return;
+  alarms.clearAll(entry.extension.id);
   extSession.extensions.removeExtension(entry.extension.id);
   state.delete(entry.extension.id);
 }
@@ -580,15 +584,44 @@ function uninstall(key) {
 }
 
 // ---------------------------------------------------------------------------------------
+// Alarms and the lock screen
+// ---------------------------------------------------------------------------------------
+
+// Both exist for Bitwarden's vault timeout: a number of minutes runs on alarms, "on system
+// lock" on chrome.idle. Neither event reaches an extension in Electron (measured), so they
+// are sent from here, with or without a window open.
+const alarms = new Alarms((extId, alarm) => {
+  const entry = state.get(extId);
+  if (entry) deliverHeld(entry, 'alarms.onAlarm', [alarm]);
+});
+
+const alarmHandlers = {
+  'alarms.create': (ctx, ...args) => alarms.create(ctx.extId, ctx.installed, ...args),
+  'alarms.get': (ctx, name) => alarms.get(ctx.extId, name),
+  'alarms.getAll': ctx => alarms.getAll(ctx.extId),
+  'alarms.clear': (ctx, name) => alarms.clear(ctx.extId, name),
+  'alarms.clearAll': ctx => alarms.clearAll(ctx.extId),
+};
+
+function onScreenLock(locked) {
+  log(`screen ${locked ? 'locked' : 'unlocked'}`);
+  for (const entry of state.values()) {
+    if (usesIdle(entry.extension)) deliverHeld(entry, 'idle.onStateChanged', [locked ? 'locked' : 'active']);
+  }
+}
+
+const usesIdle = extension => Boolean(extension.manifest?.permissions?.includes('idle'));
+
+// ---------------------------------------------------------------------------------------
 // API host plumbing
 // ---------------------------------------------------------------------------------------
 
-// A call is honoured only for an extension we actually loaded.
+// A call is honored only for an extension we actually loaded.
 async function dispatch(senderId, extId, method, args) {
   const entry = state.get(extId);
   if (!entry) throw new Error('Unknown extension');
   if (method === 'runtime.takeInstalled') return takeInstalled(entry, senderId);
-  const handler = apiHost.handlers[method];
+  const handler = apiHost.handlers[method] || alarmHandlers[method];
   if (!handler) throw new Error(`Unsupported method: ${method}`);
   return handler({
     senderId,
@@ -597,6 +630,7 @@ async function dispatch(senderId, extId, method, args) {
     extensionUrl: entry.extension.url,
     session: extSession,
     preloadPath: PRELOAD,
+    installed: entry.key !== null,
   }, ...(Array.isArray(args) ? args : []));
 }
 
@@ -624,22 +658,45 @@ function emitToExtension(extId, name, args) {
   deliver(entry, EVENT_CHANNEL, [name, args]);
 }
 
+// An event the extension must not miss: a vault that should lock now. It is sent whether or
+// not the extension was heard adding its listener, and its worker is held open for a moment,
+// because a message does not keep a worker alive the way a Chrome event does.
+const HOLD_MS = 5000;
+function deliverHeld(entry, name, args) {
+  deliver(entry, EVENT_CHANNEL, [name, args], { hold: true });
+}
+
+function sendToWorker(worker, channel, args, hold) {
+  if (hold) {
+    const task = worker.startTask();
+    setTimeout(() => {
+      // Electron throws if the worker is gone by now, as after a vault has locked: Bitwarden
+      // then restarts itself to clear its memory.
+      try { task.end(); } catch { /* nothing left to let go of */ }
+    }, HOLD_MS);
+  }
+  worker.send(channel, ...args);
+}
+
 // `from` names the context a message came from, { worker } or { webContents }, which is
 // left out. A worker that sent it is not woken for it either.
-function deliver(entry, channel, args, from = {}) {
+function deliver(entry, channel, args, { hold = false, ...from } = {}) {
   const workers = runningWorkers()
     .filter(w => w.scope && w.scope.startsWith(entry.extension.url) && w.worker !== from.worker);
-  if (workers.length === 0 && entry.hasWorker && !from.worker) {
-    extSession.serviceWorkers.startWorkerForScope(entry.extension.url)
-      .then(worker => worker.send(channel, ...args))
-      .catch((e) => {
-        // Once per extension: this used to log on every event of every navigation.
-        if (entry.wakeFailed) return;
-        entry.wakeFailed = true;
-        log(`could not wake the worker for ${entry.extension.name}: ${e.message}`);
-      });
+  const wake = () => extSession.serviceWorkers.startWorkerForScope(entry.extension.url)
+    .then(worker => sendToWorker(worker, channel, args, hold))
+    .catch((e) => {
+      // Once per extension: this used to log on every event of every navigation.
+      if (entry.wakeFailed) return;
+      entry.wakeFailed = true;
+      log(`could not wake the worker for ${entry.extension.name}: ${e.message}`);
+    });
+  if (workers.length === 0 && entry.hasWorker && !from.worker) wake();
+  for (const { worker } of workers) {
+    // A worker that is stopping is still listed as running, but cannot be held anymore. Woken,
+    // the extension gets a new one as soon as that has stopped.
+    try { sendToWorker(worker, channel, args, hold); } catch { wake(); }
   }
-  for (const { worker } of workers) worker.send(channel, ...args);
   for (const page of pagesOf(entry)) {
     if (page === from.webContents) continue;
     // While a page navigates within itself (Bitwarden reloads its popup after unlocking),
@@ -748,8 +805,9 @@ function attachWindow(shellRef) {
 }
 
 function detachWindow(shellRef) {
-  // Read the ids before unregistering: the window is already on its way out.
-  const tabId = shellRef.contentView.webContents.isDestroyed() ? null : shellRef.contentView.webContents.id;
+  // Read the ids before unregistering: the window is already on its way out, and on a forced
+  // exit its page is already gone.
+  const tabId = shellRef.contentView.webContents?.id ?? null;
   const windowId = shellRef.win.isDestroyed() ? null : shellRef.win.id;
   apiHost.unregisterWindow(shellRef);
   if (tabId !== null) emitToAll('tabs.onRemoved', [tabId, { windowId, isWindowClosing: true }]);

@@ -58,7 +58,7 @@ Measured 2026-09-19 on Electron 44.4.1 (Chromium 152.0.7977.78) with `npm run ex
 | **Bitwarden as shipped does not start.** Its service worker reads `chrome.webNavigation.onCommitted` at top level, Electron has no `webNavigation`, and registration fails with status 15. The popup then shows a spinner forever. | raw mode |
 | **Its full startup gap list** is `webNavigation`, `contextMenus`, `commands`, `permissions`, `sidePanel`, `notifications` (absent), and `tabs.getCurrent` (missing from a partial `tabs`). Electron warns at load that `contextMenus`, `sidePanel`, `webNavigation`, `notifications` and `privacy` are unknown permissions. | stub mode |
 | **The preload route works.** A service-worker preload runs before the extension's worker script, and `executeInMainWorld` can add namespaces to its `chrome`. The guard has to live inside the main-world function: the preload realm has no `location`. | preload mode |
-| **Electron exposes more than it documents.** `action` (complete, including `setBadgeText`, `setIcon`, `openPopup` and `onClicked`), `alarms`, `idle`, `offscreen`, `clipboard`, `dom`, `storage.session`, `runtime.getContexts`, and `tabs.get`, `onUpdated`, `onActivated` and `onRemoved`. It does not expose `windows`, `webNavigation`, `contextMenus`, `commands`, `permissions`, `notifications`, `sidePanel`, `privacy`, or `tabs.create`, `remove`, `getCurrent` and `captureVisibleTab`. | surface dump |
+| **Electron exposes more than it documents.** `action` (complete, including `setBadgeText`, `setIcon`, `openPopup` and `onClicked`), `alarms`, `idle` (both defined but never fired, found 2026-12-27: see [below](#alarms-and-the-lock-screen-2026-12-27)), `offscreen`, `clipboard`, `dom`, `storage.session`, `runtime.getContexts`, and `tabs.get`, `onUpdated`, `onActivated` and `onRemoved`. It does not expose `windows`, `webNavigation`, `contextMenus`, `commands`, `permissions`, `notifications`, `sidePanel`, `privacy`, or `tabs.create`, `remove`, `getCurrent` and `captureVisibleTab`. | surface dump |
 | **Content-script worlds behave like Chrome.** MAIN-world scripts run, and the page can see their globals. The ISOLATED world is separate. `include_globs` is honored: a non-matching script did not run. | `fixtures/content-worlds` |
 | **Electron will not load a `.crx`.** The install pipeline must unpack it. Store CRXs also carry no `key` in `manifest.json`, so the unpacked ID is path-derived unless we add one. | Electron docs; Bitwarden manifest |
 | **Loading into in-memory sessions throws.** `persist:onshape` is persistent, so this is fine. MV3 service workers run with `sandbox: true`. | Electron docs; every run |
@@ -90,11 +90,11 @@ What exists now:
 - **`src/extensions/manager.js`** loads extensions, holds each one's action state, and turns manifest icons into data URLs for the toolbar. Loading is dev-only (`SHAPESHELL_DEV_EXTENSIONS`, ignored when packaged) until phase 3.
 - **`src/extensions/preload.js`** runs inside extension contexts, reports `chrome.action` calls to the manager, and supplies the namespaces Electron lacks. It is the phase-0 spike, now permanent.
 - **`src/extensions/popup.js`** is one popup host per window: it sizes to content like Chrome, hangs from the right edge of its tray icon, clamps inside the window, and closes on blur or Escape.
-- **The toolbar tray** sits left of the hamburger, drawing each action's icon, title and badge, with a lettered placeholder when an extension has no readable icon.
+- **The toolbar tray** sits left of the hamburger, drawing each action's icon, title and badge, with a lettered placeholder when an extension has no readable icon. Since 2026-12-27 the user can have it in a side bar, or as entries in the tray icon's menu: see [Layouts](../CLAUDE.md#layouts).
 
 Verified in one run: both popups open with their real content (Drawing Comfort 400×569, Bitwarden 480×600), Escape closes them, a window resize keeps the popup inside the window, the main menu and an action popup never coexist, and the fixture's badge goes `7` → `OK` when its icon is clicked, proving `chrome.action.onClicked` reaches the background worker.
 
-Measured behaviour worth keeping:
+Measured behavior worth keeping:
 
 - **Electron defines all of `chrome.action` but draws nothing and never fires `onClicked`.** The preload replaces `onClicked` outright, and the tray is what dispatches it. Calls are still forwarded to Electron's own implementation so `getBadgeText` and friends stay consistent.
 - **A service worker's IPC is reachable only per worker**, through `ServiceWorkerMain.ipc` after `running-status-changed`. There is no `ipcMain` route for them.
@@ -119,7 +119,7 @@ Built 2026-09-20, after a real sign-in attempt showed Bitwarden getting through 
 | Symptom in the log | Cause | Fix |
 |---|---|---|
 | `Cannot read properties of undefined (reading 'WINDOW_ID_CURRENT')` | No `chrome.windows` at all | A real window and tab model |
-| `NOTREACHED hit. Unexpected view type found: 0` every 10s | Bitwarden polls `chrome.runtime.getContexts`; Chromium does not recognise a `WebContentsView` as an extension view | `getContexts` answered by us, so that code path is never entered |
+| `NOTREACHED hit. Unexpected view type found: 0` every 10s | Bitwarden polls `chrome.runtime.getContexts`; Chromium does not recognize a `WebContentsView` as an extension view | `getContexts` answered by us, so that code path is never entered |
 | `Error: Null or undefined account` | Expected downstream of the above | To be confirmed with a real login |
 
 **The model:** ShapeShell has no tabs, so each window is a window holding exactly one tab — its Onshape content view. Tab ids are that view's `webContents` id, window ids are the `BaseWindow` id, and both last as long as the window. `src/extensions/api-host.js` owns it; the preload installs thin wrappers that call through.
@@ -140,7 +140,7 @@ Verified by `npm run smoke-extensions` through a new fixture (`scripts/fixtures/
 - `runtime.getContexts` reports `BACKGROUND` and, while it is open, `POPUP`
 - **`scripting.executeScript` reaches a subframe by `frameId`** — the mechanism autofill needs — as well as the main frame
 
-Measured behaviour worth keeping:
+Measured behavior worth keeping:
 
 - **Popups must not be dismissed on focus loss.** A page finishing a load takes focus by itself, which closed the popup while it was being read. Dismissal now watches for a real `mouseDown` in the content view or toolbar, or the window losing focus, which is both closer to Chrome and stable. A smoke check covers it.
 - **`listActions()` builds fresh objects on every call**, so `indexOf` against a later call is always `-1`. The smoke test finds tray buttons by title.
@@ -174,7 +174,7 @@ Implemented: the preload wraps `set`, `remove` and `clear` on every storage area
 
 Two known limits: content scripts get no preload, so writes made there notify nobody; and every write now costs an extra read to compute `oldValue`.
 
-**Confirmed fixed (2026-09-20): the tray icon now follows Bitwarden's lock state**, including the logged-out grey icon and the badge count. `chrome.storage.onChanged` was the whole story.
+**Confirmed fixed (2026-09-20): the tray icon now follows Bitwarden's lock state**, including the logged-out gray icon and the badge count. `chrome.storage.onChanged` was the whole story.
 
 **Crash on closing a window with a popup open (2026-09-20).** `ExtensionPopup.close()` also runs from the window's own `closed` handler, where the window and its child views are already gone; removing the view then threw `Object has been destroyed` out of an event handler, which Electron shows as a main-process crash dialog. It now skips the teardown when the window is already destroyed, and `layout` and the dismissal watchers guard the same way. The smoke test opens a second window with a popup showing and closes it, verified to throw on the old code.
 
@@ -220,7 +220,7 @@ Built 2026-09-24 from the approved mockup. The hamburger menu's two install item
 - **`src/extensions/updates.js`**: the Web Store update check (one request for every installed store id, `v=0.0.0.0` so it returns the newest build with its URL, sha256 and size), CRX download, and GitHub archive download. All through the default session, with size ceilings. The download's sha256 is transport integrity only; install.js still verifies the signature.
 - **Update checks**: once at launch in the background, and when the window opens. An available update lights a dot on the Manage Extensions menu item. Nothing is installed automatically.
 - **Pins** live in `extension-prefs.json` in userData. A new install is pinned; unpinning hides it from the tray.
-- **Look**: system font, light/dark from the system (the page via `prefers-color-scheme`, the title strip via `nativeTheme`, so the native window buttons sit on a matching strip), neutral greys and a fixed accent, since Chromium on Linux does not map CSS `AccentColor` to the desktop theme reliably.
+- **Look**: system font, light/dark from the system (the page via `prefers-color-scheme`, the title strip via `nativeTheme`, so the native window buttons sit on a matching strip), neutral grays and a fixed accent, since Chromium on Linux does not map CSS `AccentColor` to the desktop theme reliably.
 
 **Trust model.** A store extension on the list installs its newest release if the CRX signature proves the listed id and the manifest stays under the entry's floor and permission ceiling. There is no byte pin. A build that asks for more is refused, and an update refused this way leaves the installed version running: `install.js` only calls back to unload it after every check has passed. A supported id arriving through the unsupported path is still held to its entry. Drawing Comfort installs from GitHub's archive of the reviewed commit, which hashes identically to a clone (verified), and stays pinned. An unsupported install must still parse, and a CRX must still verify.
 
@@ -234,7 +234,7 @@ Verified: `npm run test-extensions` 66 passed (`TEST_NETWORK=1` adds a live stor
 
 **Changes reach open pages only on reload** (measured 2026-09-26 with Rally for Onshape, both ways). Content scripts are injected as a page loads, so installing an extension leaves an Onshape page that is already open without it, and removing one leaves its scripts running there, until that page is reloaded. Chrome behaves the same. The Manage window says so: a row installed or updated while it is open carries a note, and a removal says it on the status line, since an unsupported extension's row goes with it. The smoke test checks the note on its unsupported install.
 
-Not yet verified: the native window buttons' strip colour against a light GNOME theme, and the window on KDE or another desktop. A screen capture does not include the natively drawn buttons.
+Not yet verified: the native window buttons' strip color against a light GNOME theme, and the window on KDE or another desktop. A screen capture does not include the natively drawn buttons.
 
 ## Phase 5 results: Flatpak
 
@@ -248,7 +248,7 @@ Measured 2026-09-26 on the installed 0.2.0 bundle (`flatpak install --user --bun
 | Install .crx file… | `FileChooser.OpenFile`, modal on the Manage window, with the `*.crx` filter. It returns a document-portal path (`/run/user/1000/doc/<id>/unlisted.crx`), which the installer reads. |
 | Install unpacked folder… | The same call with `directory: true`, returning `/run/user/1000/doc/<id>/action-probe`. A document-portal path lasts only while the app runs; installs copy into `Extensions/<key>/current`, so nothing depends on it. |
 | Source links | `OpenURI.OpenURI` through the runtime's `xdg-open`, opening in the host browser. |
-| Saving an Onshape export | `FileChooser.SaveFile` with Onshape's file name; the file lands where chosen. This was the one Flatpak behaviour left unverified since 0.1.0. |
+| Saving an Onshape export | `FileChooser.SaveFile` with Onshape's file name; the file lands where chosen. This was the one Flatpak behavior left unverified since 0.1.0. |
 | Persistence | Installs live in `~/.var/app/io.github.akreager.ShapeShell/config/ShapeShell/Extensions/`. After a restart all three keep their extension id and their `chrome.storage` (a marker written before, read back after), and none is reported as changed on disk. |
 | Sandbox | Every renderer, extension renderers included, runs with `Seccomp: 2`; no process has `--no-sandbox`. |
 | Bitwarden | The worker boots with the preload shim loaded from inside `app.asar`, and the popup renders. Login and autofill verified by hand. |
@@ -299,7 +299,7 @@ Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never 
 
 - **A window opened by `windows.create` is a Chrome `popup` window holding one tab, the extension page.** The tab id is the page's webContents id, its `index` is 0, and it is `active`.
   - In that page, `windows.getCurrent` and `tabs.getCurrent` answer with that window and tab.
-  - `tabs.query`, `tabs.get`, `windows.get` and `windows.getAll` know it, and honour `url`, `windowId`, `windowType`, `currentWindow` and `windowTypes`.
+  - `tabs.query`, `tabs.get`, `windows.get` and `windows.getAll` know it, and honor `url`, `windowId`, `windowType`, `currentWindow` and `windowTypes`.
   - Lists put the Onshape windows first, so `[0]` of a `tabs.query({active: true})` is still the Onshape tab.
 - **An extension may focus an Onshape window, and nothing more.** For an Onshape window, `windows.update` ignores geometry and `state`, and logs that once per extension. An extension's own windows keep the whole of `windows.update`.
 - **`windowId` 0 and `WINDOW_ID_CURRENT` mean the caller's current window** in `windows.get`, `update` and `remove`; this is option (a) of the brief. Electron reports every `sender.tab.windowId` as 0, and no window has that id.
@@ -319,7 +319,7 @@ Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never 
   - The worker then finds, queries, resizes and closes that window, and a second page closes its own window.
   - Meanwhile the harness polls the Onshape window's size every 20 ms.
 
-  Of the 22 checks, 18 fail on the 0.3.0 code (the control) and none with the fix. The four that pass on both guard behaviour the fix must keep: the Onshape tab first in `tabs.query({active})`, the worker's current window, focusing the Onshape window, and no window left open. The rest of the smoke run is unchanged, the idle-worker restart included.
+  Of the 22 checks, 18 fail on the 0.3.0 code (the control) and none with the fix. The four that pass on both guard behavior the fix must keep: the Onshape tab first in `tabs.query({active})`, the worker's current window, focusing the Onshape window, and no window left open. The rest of the smoke run is unchanged, the idle-worker restart included.
 - **Real Bitwarden.** Bitwarden 2026.11.0 ran in a throwaway profile with no account, so nothing was unlocked. Its unlock popout URL was opened through `windows.create`, with the ShapeShell window maximized at 1920×998.
   - In the popout, `windows.getCurrent` and `tabs.getCurrent` answered with its own window, and both of its `windows.update(…, {width: 480})` calls landed on that window. The maximized window never changed size.
   - The worker's `windows.get` on the popout, which is its vault-timeout check, answered instead of throwing.
@@ -343,6 +343,42 @@ Bitwarden's unlock popout shrank the ShapeShell window to 480 px wide and never 
 - passkey popouts.
 
 The owner's check is in [the brief](handoff-0.3.1.md#tests).
+
+## Alarms and the lock screen (2026-12-27)
+
+**Up to 0.3.1, Bitwarden's vault timeout did not run on time.** Electron 44.4.1 defines `chrome.alarms` and `chrome.idle`, takes the calls, and never fires `alarms.onAlarm` or `idle.onStateChanged`: not with the worker awake, asleep or restarted. Phase 0 recorded both as working, because the survey only looked at what was defined.
+
+Bitwarden depends on both. It checks its timeout every 10 seconds, for the first minute of its worker's life from `setInterval` and after that only from alarms. It locks "on system lock" from `idle`. So an unlocked vault stayed unlocked until its worker happened to restart. Found while building [the tray](../CLAUDE.md#the-tray), which would have made it matter far more: the owner's condition for the tray was that it must not get around Bitwarden's timeout or Onshape's.
+
+**What changed:**
+
+- **`src/extensions/alarms.js` is `chrome.alarms`**, run by the main process: `create`, `get`, `getAll`, `clear`, `clearAll` and `onAlarm`, with Chrome's 30-second floor for installed extensions. Alarms are kept in memory, and extensions set theirs again at startup. The clock is read at least every 30 seconds, so an alarm that came due while the computer slept fires at most that late after it wakes.
+- **`src/screen-lock.js` listens for Plasma's lock screen** and sends `idle.onStateChanged` with `locked` or `active`, never `idle`. It runs only while an extension with the `idle` permission is loaded.
+- **Both events wake a sleeping worker and hold it open for 5 seconds.** A message does not keep a worker alive the way a Chrome event does.
+- **The worker may be gone before those 5 seconds are over, or be stopping when an event is due.** Bitwarden restarts itself after every lock, to clear its memory. Electron then throws when ShapeShell lets go of the old worker (`ServiceWorkerMain is destroyed`), and when it tries to hold one that is stopping (`Unable to start service worker task`). The first is ignored, the second wakes a new worker, and the alarm clock sets its next time before it sends anything.
+
+**Measured:**
+
+- **Real Bitwarden (2026.11.2, no account, the window closed 6 seconds in).** Its timeout check ran every 10 seconds for all 81 seconds watched. Without the change it ran for the last time at 51 seconds.
+- **The fixture.** `npm run smoke-tray` loads `vault-probe`, a stand-in vault with one 45-second alarm, so that its worker is asleep when the alarm comes due. With no window open the vault locks at 45.1 seconds, and it locks when the screen does. Without the change it was still open after 53 seconds and ignored the screen lock.
+- **A real Plasma lock**, in a private KWin session, reached the listener as `locked`. The unlock was not seen there. In the Flatpak the listener hears both, through `--talk-name=org.freedesktop.ScreenSaver`, and nothing once that permission is taken away.
+
+**The two errors were the owner's find (2026-12-27)**, trying the first build with their own vault and a 1-minute timeout. The vault did lock, and 5 seconds later came the first error box. An open one stops every timer in the main process, so Bitwarden's worker fell asleep behind it, and the next alarm raised the second, which also stopped the alarm clock. The tests had missed it because the stand-in vault did not restart itself. It does now, and `npm run smoke-tray` fails on any error in the main process.
+
+**Real Bitwarden with a vault (2026-12-27).** Bitwarden 2026.11.2 signed in to an account made up in the test, whose servers were a handler for `https` in the test's own session. Each time it locked and restarted itself, with no error in the main process:
+
+| How it locks | Result |
+|---|---|
+| 1-minute timeout, window closed | locked 59 seconds after the window closed; unlocked, it locked again |
+| **On system lock** | locked at once; unlocked, it locked again |
+| **Lock now** in its popup | locked at once, 20 times in a row |
+| Popup left open past the timeout | stays unlocked, as Bitwarden means it to; once another window came forward the popup closed, and the vault locked within 10 seconds |
+
+The code before the fix raised the first error after the 1-minute timeout and after every screen lock.
+
+To build such a test again: `config`, `prelogin`, `connect/token` and `sync` are enough, with one security stamp in all of them. `sync` must also return the key id Bitwarden posts to `accounts/key-management/user-key-id`. Without it Bitwarden sets its key again without end, and one **Lock now** in about a hundred came to nothing.
+
+**The owner's own vault** locks on its timeout without an error too, in the installed Flatpak with the fix (2026-12-27).
 
 ## Installing without a browser
 
@@ -402,7 +438,7 @@ be decided deliberately rather than slipped in with the download button.
   - **Store extensions track the latest release.** This resolves the version skew in [Installing without a browser](#installing-without-a-browser): a store CRX is accepted on a valid signature for the listed id, a version floor, and a permission ceiling. A build that asks for more than the ceiling is refused and the installed version kept. There is no byte pin. Unpacked extensions (Drawing Comfort) stay pinned.
   - **Updates are manual.** Nothing installs automatically. ShapeShell checks once at launch (one cookieless request per store extension in the default session) and again when the window opens; an available update shows as a dot on the Manage Extensions menu item and in the window, nothing else.
   - **The first release lists only Bitwarden and Drawing Comfort.** Extending support should mostly mean editing the list, not the app. *Borne out 2026-09-26: Rally for Onshape was added with one list entry and no app changes.*
-  - **Look:** system font, light/dark from the system, native window buttons, neutral greys and a fixed accent, so it fits GNOME without imposing Adwaita elsewhere. Approved mockup: https://claude.ai/artifact/58J2Jax1YdB8T3DJEjJFrT
+  - **Look:** system font, light/dark from the system, native window buttons, neutral grays and a fixed accent, so it fits GNOME without imposing Adwaita elsewhere. Approved mockup: https://claude.ai/artifact/58J2Jax1YdB8T3DJEjJFrT
 - ~~**The allowlist ships with the app; there are no user-added entries (2026-09-19).**~~ Superseded 2026-09-24, above.
   Original text: Extensions arrive only through ShapeShell releases. We expect few users, and fewer still who need a particular extension, so the friction is acceptable. If demand grows, we can add user entries later behind deliberately discouraging warnings.
 

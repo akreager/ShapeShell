@@ -88,6 +88,8 @@ async function run() {
     // An extension may focus the Onshape window, never resize it; the harness watches its size.
     await attempt('resizeShell', async () => keep(await chrome.windows.update(shell.id, { width: 500 })).width);
     await attempt('focusShell', async () => (await chrome.windows.update(shell.id, { focused: true })).id);
+    // Under KWin, a resize sent right after a focus change is lost.
+    await sleep(300);
     // ...but its own windows keep the whole of windows.update. Not the popout's own early
     // resize: Mutter can undo a resize sent while it is still mapping a window.
     await attempt('resizePopout', async () => keep(await chrome.windows.update(popoutId, { width: 460 })).width);

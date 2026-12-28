@@ -3,7 +3,7 @@
 #
 # A terminal inside the VS Code *snap* leaks variables that each break Electron in a way
 # that looks like something else entirely. Everywhere else this script changes nothing
-# except unsetting ELECTRON_RUN_AS_NODE, so it is safe on any distro or desktop.
+# except unsetting ELECTRON_* variables, so it is safe on any distro or desktop.
 #
 # 1. ELECTRON_RUN_AS_NODE=1 (from any VS Code extension host) makes the electron binary
 #    run as plain Node, so require('electron') returns a path string and `app` is
@@ -13,9 +13,14 @@
 #    snap-private gschema cache missing org.gnome.desktop.interface font-antialiasing.
 #    Chromium's GTK code reads that key and SIGSEGVs before any window appears — even with
 #    --disable-gpu, so it masquerades as a GPU failure. All three must be repaired.
+#
+# 3. ELECTRON_FORCE_IS_PACKAGED=true (from the Claude desktop app's shells) makes a source
+#    run take itself for a packaged one, which ignores SHAPESHELL_DEV_EXTENSIONS. The
+#    extension smoke test then runs with no extensions and has nothing to check.
 
 unset ELECTRON_RUN_AS_NODE
 unset ELECTRON_NO_ATTACH_CONSOLE
+unset ELECTRON_FORCE_IS_PACKAGED
 
 # Only touch XDG state when the snap leak is actually present. The snap records the
 # pre-snap values in *_VSCODE_SNAP_ORIG, so restore those rather than guessing paths —

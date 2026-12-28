@@ -1,7 +1,7 @@
 'use strict';
 
 const { app } = require('electron');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -28,14 +28,52 @@ function binaryPath() {
   return path.join(__dirname, '..', 'resources', 'bridge', 'spacemouse-bridge');
 }
 
-// Inside a Flatpak, XDG_CONFIG_HOME is remapped to a per-app directory, so the bridge
-// would silently ignore the calibration the user wrote on the host with `-calibrate`.
-// Point it at the host's file explicitly; the manifest grants read access to that dir.
-// Outside Flatpak, pass nothing and let the bridge honour the user's own XDG setup.
-function hostConfigArgs() {
-  if (!process.env.FLATPAK_ID) return [];
-  const base = process.env.HOST_XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  return ['-config', path.join(base, 'spacemouse-bridge', 'config.json')];
+// The bridge's settings: the calibration, and what the SpaceMouse panel sets. Inside a
+// Flatpak, XDG_CONFIG_HOME is remapped to a per-app directory, where the bridge would
+// silently miss the calibration the user wrote on the host with `-calibrate`, so this names
+// the host's file; the manifest grants access to that directory. Outside a Flatpak it is
+// the path the bridge would use anyway.
+function configPath() {
+  const configHome = process.env.FLATPAK_ID ? process.env.HOST_XDG_CONFIG_HOME : process.env.XDG_CONFIG_HOME;
+  return path.join(configHome || path.join(os.homedir(), '.config'), 'spacemouse-bridge', 'config.json');
+}
+
+// The settings a file amounts to, which is not what it says: it may be partial or old, or
+// not exist. So the bridge is asked. It prints a comment line, then JSON.
+function readSettings(file) {
+  return new Promise((resolve, reject) => {
+    execFile(binaryPath(), ['-show-config', '-config', file], { timeout: 5000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr.match(/err="(.*)"/)?.[1] || error.message));
+      else resolve(JSON.parse(stdout.slice(stdout.indexOf('{'))));
+    });
+  });
+}
+
+/** The settings in force, and the bridge's built-in ones. */
+async function settings() {
+  const [current, defaults] = await Promise.all([readSettings(configPath()), readSettings('/nonexistent')]);
+  return { current, defaults };
+}
+
+// What the SpaceMouse panel sets. The rest of the file is the calibration's, or the user's.
+const TUNABLE = ['panSpeed', 'rotateSpeed', 'zoomSpeed', 'deadzone', 'rotationDeadzone',
+  'swapYZ', 'invertX', 'invertY', 'invertZ', 'invertYaw', 'invertPitch', 'invertRoll'];
+
+/** Writes the panel's settings and has the running bridge read them. */
+function saveSettings(values) {
+  const file = configPath();
+  let saved = {};
+  try {
+    saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e; // never replace a file that could not be read
+  }
+  for (const key of TUNABLE) saved[key] = values[key];
+  // Renamed into place, so the bridge never reads half a file.
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.new`, `${JSON.stringify(saved, null, 2)}\n`);
+  fs.renameSync(`${file}.new`, file);
+  child?.kill('SIGHUP');
 }
 
 const certDir = () => path.join(app.getPath('userData'), 'bridge-certs');
@@ -51,7 +89,7 @@ let startedAt = 0;
 
 // Linux does not kill child processes when their parent dies, so a crash (or SIGKILL)
 // leaves the bridge running and holding port 8181. Reap our own leftover before
-// spawning. The executable is checked before signalling, because a bare pid from a
+// spawning. The executable is checked before signaling, because a bare pid from a
 // previous boot may since have been reused by an unrelated process. It is checked
 // against the path recorded at spawn, not today's: an AppImage mounts at a new
 // /tmp/.mount_* path on every launch, and its orphan keeps running from the old one.
@@ -104,7 +142,7 @@ function start() {
     '-cert-dir', certDir(),
     '-host', BRIDGE_HOST,
     '-port', String(BRIDGE_PORT),
-    ...hostConfigArgs(),
+    '-config', configPath(),
   ], { stdio: ['ignore', 'pipe', 'pipe'] });
 
   child.stdout.pipe(logStream);
@@ -200,4 +238,4 @@ function installCertificateTrust(ses) {
   });
 }
 
-module.exports = { start, stop, installCertificateTrust, BRIDGE_HOST, BRIDGE_PORT };
+module.exports = { start, stop, settings, saveSettings, installCertificateTrust, BRIDGE_HOST, BRIDGE_PORT };

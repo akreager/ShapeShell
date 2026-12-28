@@ -199,6 +199,17 @@ contextBridge.executeInMainWorld({
       define(chrome.tabs, 'TAB_INDEX_NONE', -1);
     }
 
+    // ---- chrome.alarms and chrome.idle: defined by Electron, never fired ----------------
+    // Bitwarden's vault timeout depends on both. See src/extensions/alarms.js.
+    if (chrome.alarms) {
+      for (const method of ['create', 'get', 'getAll', 'clear', 'clearAll']) {
+        replace(chrome.alarms, method, call(`alarms.${method}`));
+      }
+      replace(chrome.alarms, 'onAlarm', event('alarms.onAlarm'));
+    }
+    // Only "locked" and "active", for the lock screen: never "idle".
+    if (chrome.idle) replace(chrome.idle, 'onStateChanged', event('idle.onStateChanged'));
+
     // Chromium's own getContexts hits a NOTREACHED on our popup views ("Unexpected view
     // type found: 0"), so this never calls into it.
     if (chrome.runtime) replace(chrome.runtime, 'getContexts', call('runtime.getContexts'));

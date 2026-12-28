@@ -6,19 +6,22 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 
 ## Features
 
-- Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, Quit) and native GNOME window buttons that follow your system button layout
+- Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, SpaceMouse, extensions, Quit)
+- **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colors and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
+- **Makes room for Onshape** — on Plasma, the toolbar can be a bar at the side instead, or its menu can move to the tray icon. See [Layout](#layout)
+- **Stays in the system tray** when you close the window, so Onshape and Bitwarden are still signed in when you open it again. Their own timeouts keep running, as they would in a browser
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
-- **SpaceMouse support built in** — the bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
+- **SpaceMouse support built in**, with a panel to tune speeds, dead zones and axes while you move the model. The bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
 - Chromium's sandbox stays on, and the app has no access to your home folder
-- Rounded corners matching GNOME, squaring off when maximized
 - Window size and position remembered; new windows match the main window
 - Links that would open browser tabs open as separate windows; off-site links go to your system browser
 - **Chrome extensions** from a supported list — Bitwarden, Onshape Drawing Comfort and Rally for Onshape — installed from the menu, with their icons and popups in the toolbar. See [Extensions](#extensions)
 
 Known behavior:
 
-- **You sign in on each launch.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk. A browser only appears to remember you because its process keeps running. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
-- **An aging SpaceMouse can drop off USB mid-motion**, leaving the model orbiting on its own. Click away from the window to stop it, then replug the device.
+- **You sign in again after quitting.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk, and closing to the tray keeps you signed in only because the app keeps running, as in a browser. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
+- **Closing the window doesn't quit.** Use Quit in the menu or on the tray icon. The first time you close the Flatpak's window, Plasma may ask whether ShapeShell may keep running without one: choose Allow.
+- **An aging SpaceMouse can drop off USB mid-session.** Movement stops on its own; replug the device to carry on.
 - **Installing or removing an extension reaches an open Onshape page only after you reload it**, as in Chrome.
 
 ## Install
@@ -36,6 +39,20 @@ A `.flatpak` file is an installer package, not a program — running it directly
 For hardware WebGL on **NVIDIA**, Flatpak needs the GL extension matching your *exact* driver version, e.g. `org.freedesktop.Platform.GL.nvidia-595-91-07` for driver 595.91.07. `flatpak update` normally installs it; reinstall it after driver updates. AMD and Intel need nothing extra.
 
 Uninstall with `flatpak uninstall --user io.github.akreager.ShapeShell`.
+
+## Layout
+
+On KDE Plasma, **Layout** in the menu says where the menu and the extension icons live. A choice applies after you quit ShapeShell and open it again.
+
+| Layout | Where the menu is | What Onshape gets |
+|---|---|---|
+| Toolbar (default) | in a bar under the title bar | the rest of the window |
+| Menu in Tray Icon | right-click ShapeShell's icon in the system tray | the whole window |
+| Side Bar | at the top of a narrow bar down the left side | the full height |
+
+ShapeShell draws nothing over Onshape but the menus, popups and panels you open yourself.
+
+On GNOME the toolbar is also the title bar, so there is nothing to choose there.
 
 ## Extensions
 
@@ -62,7 +79,9 @@ flatpak run --command=/app/lib/io.github.akreager.ShapeShell/resources/bridge/sp
   io.github.akreager.ShapeShell -calibrate -config ~/.config/spacemouse-bridge/config.json
 ```
 
-Settings live in `~/.config/spacemouse-bridge/config.json` and apply on the next launch. To make the puck feel livelier, raise `rotateSpeed` / `panSpeed`, or lower `curve` toward 1.0 for more response near centre.
+Then open the menu and choose **SpaceMouse…** to set the speeds, the dead zones, and which axes are swapped or inverted. Changes apply at once, so you can try them with the puck while the panel is open.
+
+The settings live in `~/.config/spacemouse-bridge/config.json`. One worth knowing that the panel doesn't show: lower `curve` toward 1.0 for more response near center. A change made in the file applies on the next launch.
 
 ## Building from source
 
@@ -96,7 +115,7 @@ npm run fix-sandbox      # one-time; needs sudo
 npm start
 ```
 
-`fix-sandbox` makes Chromium's setuid sandbox helper root-owned and mode 4755, because Ubuntu 24.04+ denies `CAP_SYS_ADMIN` inside unprivileged user namespaces. Re-run it after any `npm install` or `npx install-electron`. Never work around it with `--no-sandbox` — this app loads a live remote origin.
+`fix-sandbox` makes Chromium's setuid sandbox helper root-owned and mode 4755, because Ubuntu 24.04+ denies `CAP_SYS_ADMIN` inside unprivileged user namespaces. Distros without that restriction, CachyOS for one, don't need it. Re-run it after any `npm install` or `npx install-electron`. Never work around it with `--no-sandbox` — this app loads a live remote origin.
 
 ## Scripts
 
@@ -113,6 +132,10 @@ npm start
 | `npm run gpu-check` | Assert hardware WebGL, with a `--disable-gpu` negative control |
 | `npm run test-extensions` | Unit tests for the extension installer and update checks (`TEST_NETWORK=1` adds live downloads) |
 | `npm run smoke-extensions` | Toolbar, popup and Manage Extensions regression test in a real window |
+| `npm run smoke-tray` | Check that closing to the tray keeps sign-ins, and that a vault still locks on time (needs a desktop with a tray) |
+| `npm run smoke-layout` | Check that a layout chosen in the menu applies from the next start, and that everything works from there (needs Plasma) |
+| `npm run smoke-spacemouse` | Check the SpaceMouse panel against the real bridge, with a throwaway settings file |
+| `npm run smoke-title` | Check that the window title starts with the type of the open Onshape tab |
 | `npm run smoke-launch` | Check that `npm start` still puts a window on screen |
 | `npm run smoke-bridge-reap` | Check that a crash-orphaned bridge is cleared on the next launch |
 | `npm run fix-sandbox` | Fix `chrome-sandbox` ownership, for running from source |
@@ -125,7 +148,7 @@ SpaceMouse support comes from [spacemouse_linux_ws](https://github.com/kchellapp
 
 - [CLAUDE.md](CLAUDE.md) — architecture, decisions, measured findings, and the things that will bite you
 - [docs/extensions-plan.md](docs/extensions-plan.md) — how extension support works, and everything measured along the way
-- [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController
+- [docs/streamdeck.md](docs/streamdeck.md) — Stream Deck page switching with StreamController, down to a page per Onshape tab type
 - [docs/measurements.md](docs/measurements.md) — the measured evidence behind the decisions
 - [docs/backlog.md](docs/backlog.md) — work that is wanted but not scheduled
 - [onshapeAppliance.md](onshapeAppliance.md) — the original handoff spec; several of its decisions were later dropped, so read CLAUDE.md first

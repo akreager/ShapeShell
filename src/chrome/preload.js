@@ -6,12 +6,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 // reach arbitrary IPC. Window min/max/close are deliberately absent: those buttons are
 // drawn natively by the Window Controls Overlay.
 
-// Toolbar view.
+// Toolbar view. `anchor` is where the clicked button wants what it opens: the right or the left
+// edge, and the top.
 contextBridge.exposeInMainWorld('shellApi', {
-  openMenu: (x, y) => ipcRenderer.send('shell:open-menu', { x, y }),
+  openMenu: (anchor) => ipcRenderer.send('shell:open-menu', anchor),
   onState: (cb) => ipcRenderer.on('shell:state', (_event, state) => cb(state)),
-  // Extension tray. `x` is the right edge of the clicked icon, so the popup hangs from it.
-  openExtension: (id, x) => ipcRenderer.send('shell:open-extension', { id, x }),
+  openExtension: (id, anchor) => ipcRenderer.send('shell:open-extension', { id, anchor }),
   onExtensions: (cb) => ipcRenderer.on('shell:extensions', (_event, list) => cb(list)),
 });
 
@@ -19,5 +19,6 @@ contextBridge.exposeInMainWorld('shellApi', {
 contextBridge.exposeInMainWorld('menuApi', {
   action: (verb) => ipcRenderer.send('menu:action', verb),
   close: () => ipcRenderer.send('menu:close'),
+  chooseLayout: (name) => ipcRenderer.invoke('menu:layout', name),
   onOpen: (cb) => ipcRenderer.on('menu:open', (_event, state) => cb(state)),
 });

@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "ShapeShell vault probe",
+  "version": "1.0.0",
+  "description": "Fixture: stands in for Bitwarden while ShapeShell has no window. Unlocks when its icon is clicked, and locks from an alarm or when the screen locks.",
+  "permissions": [
+    "alarms",
+    "idle",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Vault probe"
+  }
+}

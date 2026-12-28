@@ -17,7 +17,7 @@
     "permissions, optionalPermissions, hostPermissions and contentScriptMatches are the",
     "maximum the manifest may ask for. A build asking for anything else is refused, and an",
     "update that does so leaves the installed version in place. Optional permissions are listed",
-    "only so they can be recognised: ShapeShell always refuses chrome.permissions.request."
+    "only so they can be recognized: ShapeShell always refuses chrome.permissions.request."
   ],
   "version": 2,
   "extensions": [

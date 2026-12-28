@@ -8,21 +8,23 @@
   /* Neutral on purpose: this window should sit comfortably on GNOME, KDE or anything else,
      so it borrows no desktop's ornaments. The system font, the system's light/dark choice
      and natively drawn window buttons do the fitting in. The accent is fixed: Chromium on
-     Linux does not reliably map CSS AccentColor to the desktop theme. */
+     Linux does not reliably map CSS AccentColor to the desktop theme. On Plasma, though,
+     src/desktop.js supplies the desktop's own colors and font as --desktop-*. */
   :root {
     color-scheme: light dark;
-    --bg: #f6f6f7; --surface: #ffffff; --fg: #1f1f22; --fg-dim: #6b6b72; --line: #dcdce0;
-    --hover: rgba(0, 0, 0, .06); --press: rgba(0, 0, 0, .11);
-    --accent: #2f6fdb; --ok: #2e7d4f; --warn: #a15c00; --err: #c0342b;
-    --err-bg: #fbeceb; --warn-bg: #fff4e0; --chrome: #e9e9ec; --radius: 6px;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #252526; --surface: #2d2d30; --fg: #e4e4e4; --fg-dim: #8e8e94; --line: #434348;
-      --hover: rgba(255, 255, 255, .07); --press: rgba(255, 255, 255, .12);
-      --accent: #6ea0f0; --ok: #6cc58f; --warn: #e2a54a; --err: #f07a70;
-      --err-bg: #3a2523; --warn-bg: #3a2f1c; --chrome: #1e1e1f;
-    }
+    --bg: var(--desktop-window, light-dark(#f6f6f7, #252526));
+    --surface: var(--desktop-view, light-dark(#ffffff, #2d2d30));
+    --fg: var(--desktop-text, light-dark(#1f1f22, #e4e4e4));
+    --fg-dim: var(--desktop-dim, light-dark(#6b6b72, #8e8e94));
+    --line: var(--desktop-line, light-dark(#dcdce0, #434348));
+    --hover: light-dark(rgba(0, 0, 0, .06), rgba(255, 255, 255, .07));
+    --press: light-dark(rgba(0, 0, 0, .11), rgba(255, 255, 255, .12));
+    --accent: var(--desktop-link, light-dark(#2f6fdb, #6ea0f0));
+    --ok: var(--desktop-good, light-dark(#2e7d4f, #6cc58f));
+    --warn: var(--desktop-warn, light-dark(#a15c00, #e2a54a));
+    --err: var(--desktop-bad, light-dark(#c0342b, #f07a70));
+    --err-bg: light-dark(#fbeceb, #3a2523); --warn-bg: light-dark(#fff4e0, #3a2f1c);
+    --chrome: light-dark(#e9e9ec, #1e1e1f); --radius: var(--desktop-radius, 6px);
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; }
@@ -31,7 +33,7 @@
     flex-direction: column;
     background: var(--bg);
     color: var(--fg);
-    font: 13px/1.35 system-ui, sans-serif;
+    font: var(--desktop-font-size, 13px)/1.35 var(--desktop-font-family, system-ui), sans-serif;
     cursor: default;
     user-select: none;
   }
@@ -129,7 +131,7 @@
 <div class="titlebar">Extensions</div>
 
 <main>
-  <p class="intro">Supported extensions have been tested with ShapeShell. Updates are never installed automatically. Pinned extensions appear in the toolbar.</p>
+  <p class="intro">Supported extensions have been tested with ShapeShell. Updates are never installed automatically. Pinned extensions appear in the <span id="pins">toolbar</span>.</p>
   <ul class="list" id="list" aria-label="Extensions"></ul>
 </main>
 
@@ -161,6 +163,9 @@
   const api = window.manageApi;
   const list = document.getElementById('list');
   const statusLine = document.getElementById('status');
+  // Where pinned extensions appear follows from the layout the user chose.
+  const pins = new URLSearchParams(location.search).get('pins') ?? 'toolbar';
+  document.getElementById('pins').textContent = pins;
 
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
@@ -188,7 +193,7 @@
   };
 
   const mb = n => (n / 1048576).toFixed(1);
-  // A stable colour per name for extensions with no loaded icon to show.
+  // A stable color per name for extensions with no loaded icon to show.
   const tint = (name) => {
     let h = 0;
     for (const ch of name) h = (h * 31 + ch.codePointAt(0)) % 360;
@@ -262,10 +267,10 @@
       first = iconButton({ role: 'primary', key: r.key, symbol: 'i-check', label: r.latestVersion ? 'Up to date' : 'Not checked yet', disabled: true });
     }
 
-    const pinLabel = !installed ? 'Pin to toolbar (install first)'
-      : !r.loaded ? 'Pin to toolbar (not loaded)'
-      : !r.canPin ? 'This extension has no toolbar button'
-      : r.pinned ? 'Unpin from toolbar' : 'Pin to toolbar';
+    const pinLabel = !installed ? `Pin to ${pins} (install first)`
+      : !r.loaded ? `Pin to ${pins} (not loaded)`
+      : !r.canPin ? 'This extension has no button'
+      : r.pinned ? `Unpin from ${pins}` : `Pin to ${pins}`;
     const pin = iconButton({ role: 'pin', key: r.key, symbol: 'i-pin', label: pinLabel, disabled: !r.canPin || busy, pressed: r.canPin ? r.pinned : null, onClick: () => api.pin(r.key, !r.pinned) });
 
     const remove = iconButton({ role: 'remove', key: r.key, symbol: 'i-rm', label: installed ? `Remove ${r.name}` : 'Remove (not installed)', variant: 'danger', disabled: !installed || busy, onClick: () => removeRow(r) });
@@ -365,7 +370,7 @@
     statusLine.className = '';
     statusLine.textContent = '';
     const result = await api.installUnsupported(pendingFolder);
-    if (result.cancelled) return;
+    if (result.canceled) return;
     if (result.error) {
       statusLine.className = 'err';
       statusLine.textContent = `Not installed: ${result.error}`;
