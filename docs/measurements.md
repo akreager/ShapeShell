@@ -2,7 +2,7 @@
 
 The evidence behind conclusions stated in [CLAUDE.md](../CLAUDE.md): what was measured, when, and on what. CLAUDE.md says what each result means for the code; this file keeps the numbers. Milestone 1's raw JSON is in [evidence/](evidence/).
 
-Unless a section says otherwise, everything here was measured on one machine: Ubuntu 26.04, GNOME 50 Wayland, NVIDIA GeForce GTX 1660.
+Unless a section says otherwise, everything up to 2026-12-12 was measured on one machine: Ubuntu 26.04, GNOME 50 Wayland, NVIDIA GeForce GTX 1660. That machine now runs CachyOS with Plasma, and everything later was measured there.
 
 ## Milestone 1: hardware WebGL (2026-09-15)
 

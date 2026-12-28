@@ -140,7 +140,7 @@ Tuning lives in the bridge's own config at `~/.config/spacemouse-bridge/config.j
 
 - **This section used to say a held puck "sends one event and then silence".** That was wrong, and so was the fix it proposed (`repeat-interval = 250` plus a 1 s staleness timeout). **Leave `repeat-interval` at `-1`:** with repeats on, spacenavd would keep re-sending the stuck values and the timeout would never fire.
 - **Not fixed:** a stuck axis still leaks into the *next* move until that axis is touched again (37 of 848 events while moving, all small). The bridge receives one six-axis vector and cannot tell a stale axis from a held one while others refresh; that needs per-axis expiry in spacenavd, upstream.
-- This machine's `/etc/spnavrc` has `sensitivity = 2.000` (set 2026-11-08, after calibration). It doubles every value spacenavd sends, leftovers included, so the bridge reaches its calibrated full scale at half deflection.
+- On the Ubuntu install, `/etc/spnavrc` had `sensitivity = 2.000` (set 2026-11-08, after calibration); the CachyOS install's sets nothing, and the puck was calibrated afresh there on 2026-12-24. It doubled every value spacenavd sent, leftovers included, so the bridge reached its calibrated full scale at half deflection.
 - The patch must go when the pin moves past an upstream equivalent; `fetch-bridge.sh` fails if it no longer applies.
 
 **The puck also drops off USB.** This SpaceNavigator is old and periodically falls off the bus mid-session — on Windows too, so it is hardware, not us. The kernel signature is in the spacenavd journal:
@@ -201,7 +201,7 @@ To check sandbox status, read `Seccomp:` from `/proc/<pid>/status` for the rende
 
 The scripts were first written against one machine and have been de-specialised for other users:
 
-- `scripts/env-repair.sh` only touches XDG state when the VS Code snap leak is actually present (`XDG_DATA_DIRS_VSCODE_SNAP_ORIG` set, or `GSETTINGS_SCHEMA_DIR` under `/snap/`), and restores the snap's own recorded originals. It once hardcoded Ubuntu paths into `XDG_DATA_DIRS` unconditionally, which on any other distro would have discarded a correct value — including `/var/lib/flatpak/exports/share`. It also no longer refuses to start when `gsettings` or the GNOME schema is absent (e.g. KDE). Elsewhere it only unsets `ELECTRON_RUN_AS_NODE`.
+- `scripts/env-repair.sh` only touches XDG state when the VS Code snap leak is actually present (`XDG_DATA_DIRS_VSCODE_SNAP_ORIG` set, or `GSETTINGS_SCHEMA_DIR` under `/snap/`), and restores the snap's own recorded originals. It once hardcoded Ubuntu paths into `XDG_DATA_DIRS` unconditionally, which on any other distro would have discarded a correct value — including `/var/lib/flatpak/exports/share`. It also no longer refuses to start when `gsettings` or the GNOME schema is absent (e.g. KDE). Elsewhere it only unsets `ELECTRON_RUN_AS_NODE` and `ELECTRON_FORCE_IS_PACKAGED`.
 - `npm run gpu-check` asserts *hardware* rendering, not a vendor: it used to require an NVIDIA renderer and a 16384 max texture size, which would have failed every working AMD or Intel GPU. It now writes to the gitignored `dist/gpu-check/`, so running it no longer dirties the tree; `docs/evidence/` keeps the original milestone 1 results.
 - The bridge's MIT license and gorilla/websocket's BSD-2 license ship next to the binary, since both require their notice to accompany redistributed binaries.
 
@@ -254,14 +254,17 @@ Chromium's namespace sandbox needs `CAP_SYS_ADMIN` inside a fresh user namespace
 
 Never use `--no-sandbox` to dodge this: the app loads a live remote origin.
 
+CachyOS restricts no user namespaces, so the sandbox works there without this step (2026-12-27).
+
 **Caveat on the milestone 1 evidence:** it was captured from a shell confined by `snap.code.code` in *complain* mode, which permits `userns_create` and so never transitions into `unprivileged_userns`. The GPU findings are unaffected, but that environment masked this sandbox requirement — verify sandbox-related behavior from an ordinary unconfined terminal, not a VS Code one. A Claude desktop app session has the same blind spot: it is confined as `claude-desktop`, which also permits user namespaces (measured 2026-10-31: `unshare -Ur true` succeeds there and fails under `systemd-run --user`). Use `systemd-run --user` to see what a desktop launch sees.
 
-### Two environment landmines (both VS Code snap leaks)
+### Three environment landmines
 
-`scripts/env-repair.sh` fixes both; `npm start` and `npm run gpu-check` source it. Launching Electron without it from a VS Code terminal fails in ways that look like something else entirely:
+`scripts/env-repair.sh` fixes all three; `npm start` and `npm run gpu-check` source it. The first two leak from the VS Code snap, and launching Electron without the repair from its terminal fails in ways that look like something else entirely:
 
 1. **`ELECTRON_RUN_AS_NODE=1`** (from the extension host) → the electron binary runs as plain Node, `require('electron')` returns a path string, and `app` is undefined. Symptom: `TypeError: Cannot read properties of undefined (reading 'on')`.
 2. **`GSETTINGS_SCHEMA_DIR` / `XDG_DATA_HOME` / `XDG_DATA_DIRS`** point at a snap-private gschema cache missing `org.gnome.desktop.interface font-antialiasing` → Chromium's GTK code SIGSEGVs before any window appears. It still crashes with `--disable-gpu`, so it masquerades as an NVIDIA/Wayland GPU failure. All three must be repaired; fixing two still crashes.
+3. **`ELECTRON_FORCE_IS_PACKAGED=true`**, from a Claude desktop app shell → a source run believes it is packaged and ignores `SHAPESHELL_DEV_EXTENSIONS`, with no error.
 
 ### Do not add these Chromium switches
 
@@ -297,5 +300,5 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 
 - Onshape could change its client at any time (undocumented integration): its UA classifier, or the `_3Dconnexion` connect path the bridge relies on.
 - `spacemouse_linux_ws` is young and largely verified by its own author; its behaviour is pinned to one commit by `scripts/fetch-bridge.sh`, plus the patches in `scripts/bridge-patches/`. The runaway patch is measured on one SpaceNavigator only; a device that falls silent while held steady would stop after 40 ms.
-- Only one machine has run it so far (Ubuntu 26.04, GNOME 50 Wayland, NVIDIA). Other GPUs, desktops and distros are the main unknown.
+- Only one machine has run it so far, an NVIDIA one, under Ubuntu 26.04 with GNOME 50 and now CachyOS with Plasma 6.8. Other GPUs are the main unknown.
 - The NVIDIA Flatpak GL extension must match the host driver exactly; a driver update without the matching extension silently drops WebGL to software.

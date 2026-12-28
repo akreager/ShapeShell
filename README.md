@@ -18,7 +18,7 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 Known behavior:
 
 - **You sign in on each launch.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk. A browser only appears to remember you because its process keeps running. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
-- **An aging SpaceMouse can drop off USB mid-motion**, leaving the model orbiting on its own. Click away from the window to stop it, then replug the device.
+- **An aging SpaceMouse can drop off USB mid-session.** Movement stops on its own; replug the device to carry on.
 - **Installing or removing an extension reaches an open Onshape page only after you reload it**, as in Chrome.
 
 ## Install
@@ -96,7 +96,7 @@ npm run fix-sandbox      # one-time; needs sudo
 npm start
 ```
 
-`fix-sandbox` makes Chromium's setuid sandbox helper root-owned and mode 4755, because Ubuntu 24.04+ denies `CAP_SYS_ADMIN` inside unprivileged user namespaces. Re-run it after any `npm install` or `npx install-electron`. Never work around it with `--no-sandbox` — this app loads a live remote origin.
+`fix-sandbox` makes Chromium's setuid sandbox helper root-owned and mode 4755, because Ubuntu 24.04+ denies `CAP_SYS_ADMIN` inside unprivileged user namespaces. Distros without that restriction, CachyOS for one, don't need it. Re-run it after any `npm install` or `npx install-electron`. Never work around it with `--no-sandbox` — this app loads a live remote origin.
 
 ## Scripts
 
