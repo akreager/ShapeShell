@@ -38,7 +38,7 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 ```
 ShapeShell/
 ├── src/
-│   ├── main.js              # Electron main process
+│   ├── main.js              # Electron main process, the tray included
 │   ├── desktop.js           # title bar, colours and font on Plasma
 │   ├── screen-lock.js       # hears Plasma's lock screen, for extensions
 │   ├── chrome/              # toolbar.html, popover.html, preload.js,
@@ -56,7 +56,8 @@ ShapeShell/
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
 │                             #   render-icons, release, ext-survey, test-extensions,
-│                             #   smoke-extensions, smoke-launch, smoke-bridge-reap,
+│                             #   smoke-extensions, smoke-tray, smoke-launch,
+│                             #   smoke-bridge-reap, tray-client (the desktop's side of the tray icon, for the tests),
 │                             #   run-node-script (+ fixtures/), bridge-patches/ (applied by fetch-bridge)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
 ├── docs/                     # extensions-plan.md, measurements.md (measured evidence),
@@ -69,6 +70,7 @@ ShapeShell/
 ### `main.js` responsibilities
 - On `app.ready`: install the cert trust proc, then spawn the bridge. No privileged first-run step exists.
 - Spawn the bundled bridge binary (`child_process.spawn`); pipe stdout/stderr to a log file; kill on `before-quit`.
+- Stay in the tray when the last window closes: see [The tray](#the-tray).
 - `BaseWindow` hosting two `WebContentsView`s — see [Window chrome](#window-chrome) — with `session.fromPartition('persist:onshape')`, `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`.
 - `session.setCertificateVerifyProc` on the `persist:onshape` session — accept only the bridge's own generated leaf certificate, and only for host `127.51.68.120`; everything else returns -3 to defer to Chromium.
 - No CDP debugger, and no platform spoof — Onshape dropped its `navigator.platform` gate. Kept for reference if CDP is ever needed: `Page.enable` **hangs forever** if sent to a webContents that has never loaded a document, so attach only after something has loaded; and opening DevTools on a webContents detaches any debugger attached to it.
@@ -99,6 +101,7 @@ When `XDG_CURRENT_DESKTOP` names KDE, `src/desktop.js` hands the window over to 
 
 Measured facts that the implementation depends on:
 
+- **A `BaseWindow` does not destroy its views' pages when it closes** (44.4.1): Onshape, the toolbar and an open popup all kept running. That was invisible while closing the last window quit the app. In the tray it would hold an Onshape session open unseen, so every window closes its pages itself (`closePages`).
 - **Middle-click and Ctrl-click arrive as disposition `background-tab`, and Chromium passes NO `webContents`** (tab creation is deferred via `OpenURLFromTab`). The handler must therefore pass `url: target` through, or the fresh view falls back to `START_URL` and lands on the documents page — which was exactly the reported bug.
 - **Mutter auto-maximizes** a window whose requested size is near the work area. 1600×1000 on a 1920×1080 display always opened maximized; 1440×900 does not.
 
@@ -120,6 +123,20 @@ Measured facts that the implementation depends on:
 - **Switch views with `setVisible()`, never `removeChildView()` + `addChildView()`** — a removed-then-readded view stays `hidden` at 0fps. Relevant if tabs ever land.
 - `hasShadow` stays default true, but not for the reason previously recorded: the shadow's *input region* extends ~10px beyond the window geometry, and that ring is the frameless resize grab area.
 - `titleBarStyle: 'hiddenInset'`, `transparent: true`, and `minimizable`/`maximizable`/`closable` are all no-ops or broken on Linux — don't reach for them.
+
+### The tray
+
+Closing the last window leaves ShapeShell in the system tray (2026-12-27), so reopening it finds Bitwarden unlocked and Onshape signed in; both keep that in memory only. The icon opens the window or brings it forward, and so does a second launch. Its menu has Open and Quit. Only Quit ends the app.
+
+**KWin refuses `win.focus()` after a click on the tray icon** when another application is in front: it wants an activation token, which Plasma does send with the click (`ProvideXdgActivationToken`) but Electron 44.4.1 does not take. `raise()` in `main.js` therefore hides and shows the window when focusing it fails, because KWin lets a newly mapped window through. A maximized window keeps its place, one that isn't may be centred. A second launch brings its token along and needs none of this. Test it with real clicks: a call over D-Bus, with no other window in front, succeeds either way, which is how this was first missed.
+
+**It must never keep either signed in longer than a browser would.** That was the owner's condition: the tray must not get around Onshape's timeout or Bitwarden's. So:
+
+- **The window is destroyed, not hidden, and its pages with it.** No Onshape page is left to hold the session open, and Onshape's idle timeout counts down as it does after closing a browser tab.
+- **No extension holds it open either.** Alarms now fire with no window, so one that polled Onshape from its worker would; Rally and Drawing Comfort have no worker, and Bitwarden's does not call Onshape. Check this before listing another extension.
+- **Bitwarden's own timeout runs without a window**, which needed `chrome.alarms` and `chrome.idle` to work at all: see [the plan](docs/extensions-plan.md#alarms-and-the-lock-screen-2026-12-27). Its "On browser restart" setting now means Quit, not closing the window.
+
+`npm run smoke-tray` covers all of it with a stand-in vault. In the Flatpak, about 5 seconds after the first close, Plasma may ask whether ShapeShell may "remain running when it has no visible windows"; Deny there means it quits with its last window.
 
 ### Bridge integration
 
@@ -192,7 +209,7 @@ Verified on built packages: the bundled bridge is used, not the repo copy (`read
 
 *Icon sizes:* the hicolor theme indexes 16–512 but **not 1024×1024**, so a lone 1024px icon installs somewhere GNOME never looks. `linux.icon` points at `build/icons/` (16, 24, 32, 48, 64, 128, 256, 512), rendered from `build/icon.svg`.
 
-**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated), and one bus name, `org.freedesktop.ScreenSaver`, to hear the lock screen. The settings folder was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (re-checked 2026-10-31 and still current; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
+**Flatpak specifics.** electron-builder's defaults are unusable as-is: runtime `20.08` (2020, EOL) and `finishArgs` granting `--filesystem=home` and `pulseaudio` while omitting the spacenavd socket. The config pins runtime/base `25.08` and a minimal permission set: wayland + fallback-x11, ipc, `--device=dri`, network, `/run/spnav.sock`, read-write `xdg-config/spacemouse-bridge` (`:create`, so it exists even for a user who has never calibrated), and two bus names: `org.kde.StatusNotifierWatcher` for the tray icon and `org.freedesktop.ScreenSaver` to hear the lock screen. The settings folder was read-only at first, which left Flatpak-only users no way to save a calibration; the bundled bridge can calibrate from inside the sandbox via `flatpak run --command=/app/lib/<id>/resources/bridge/spacemouse-bridge <id> -calibrate -config ~/.config/spacemouse-bridge/config.json`, verified to reach spacenavd and write the file. Hardware GL inside the sandbox needs the NVIDIA extension matching the **exact** host driver — `org.freedesktop.Platform.GL.nvidia-595-91-07//1.4` for driver 595.91.07 (re-checked 2026-10-31 and still current; it was `nvidia-595-84` at 0.1.0) — which must be reinstalled whenever the driver updates. Inside the sandbox `XDG_CONFIG_HOME` is remapped per-app, so `src/bridge.js` passes `-config` pointing at the host's file when `FLATPAK_ID` is set; otherwise calibration would be silently ignored.
 
 **The Flatpak is verified end to end** ([2026-09-18 for 0.1.0](docs/measurements.md#flatpak-end-to-end-2026-09-18), [2026-09-26 for 0.2.0's extensions](docs/extensions-plan.md#phase-5-results-flatpak)): hardware WebGL inside the sandbox, Chromium's sandbox on, no X11 under Wayland, no home directory access, the bundled bridge binding 8181 with host calibration applied, cert pinning answering 200 from the page, and the desktop file and icons exported. Flatpak lists `x11` in the metadata whenever `fallback-x11` is declared, then withholds it at runtime under Wayland, so that entry is not a hole.
 
@@ -226,7 +243,7 @@ Onshape's authenticated cookies (`on`, `onapp`, `XSRF-TOKEN`, `on-session-id`, `
 
 Our configuration is exonerated: `persist:onshape` is correct, nothing clears storage, and `learn.onshape.com`'s year-long `authToken` persists fine in the same partition. There is **no "keep me signed in" checkbox** — the only persistence control in the whole flow is `rememberTotp` ("Remember this computer for the next 30 days") inside the 2FA step, which is the `tt` cookie. Onshape also enforces a ~4-hour server-side idle timeout. `--persist-session-cookies` is a measured no-op; Electron hardcodes `persist_session_cookies=false`.
 
-This also explains the browser's behavior: a browser keeps you signed in because its process stays alive holding the cookies in RAM, and drops you after a few hours idle because of the server timeout — not because it persisted anything.
+This also explains the browser's behavior: a browser keeps you signed in because its process stays alive holding the cookies in RAM, and drops you after a few hours idle because of the server timeout — not because it persisted anything. Since 2026-12-27 ShapeShell's [tray](#the-tray) does the same.
 
 **Decision (2026-09-17): accepted as-is, not a bug to fix.** The only possible fix is to mirror the session cookies in memory and rewrite them with an explicit expiry on quit. It was declined deliberately: it would mean writing live auth cookies to disk, it only ever buys restarts inside the ~4-hour idle window, the first server response resets the cookie back to session scope, and Electron stores this cookie DB in **plaintext** (`value` populated, `encrypted_value` empty). Do not re-open this without a new reason.
 
@@ -308,6 +325,9 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] Bitwarden's unlock popout with a real unlock: the window stays maximized and the popout closes itself — owner, from source, 2026-12-12
 - [x] The same in the installed Flatpak — owner, 2026-12-12, in a build of the fix that still said 0.3.0; the 0.3.1 release differs from it only in its version
 - [x] The toolbar matches Plasma's title bar, dark and light, focused and not; GNOME's look is unchanged from 0.3.1 — screenshots compared to the pixel, 2026-12-27
+- [x] The tray keeps sign-ins and nothing else: no page left, the vault locks on time and with the screen, Quit quits — `npm run smoke-tray`, with the old code as its control, and the check real Bitwarden runs, in a profile with no account, 2026-12-27
+- [x] A click on the tray icon brings the window forward from behind another application's, minimized and maximized too, and StreamController's KWin script reports its title as before — real clicks, off-screen, 2026-12-27
+- [ ] A real vault, unlocked, locks on its own timeout with the window closed — the owner's account
 - [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof

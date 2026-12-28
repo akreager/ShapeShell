@@ -348,7 +348,7 @@ The owner's check is in [the brief](handoff-0.3.1.md#tests).
 
 **Up to 0.3.1, Bitwarden's vault timeout did not run on time.** Electron 44.4.1 defines `chrome.alarms` and `chrome.idle`, takes the calls, and never fires `alarms.onAlarm` or `idle.onStateChanged`: not with the worker awake, asleep or restarted. Phase 0 recorded both as working, because the survey only looked at what was defined.
 
-Bitwarden depends on both. It checks its timeout every 10 seconds, for the first minute of its worker's life from `setInterval` and after that only from alarms. It locks "on system lock" from `idle`. So an unlocked vault stayed unlocked until its worker happened to restart. Found while building the tray, which would have made it matter far more: the owner's condition for the tray was that it must not get around Bitwarden's timeout or Onshape's.
+Bitwarden depends on both. It checks its timeout every 10 seconds, for the first minute of its worker's life from `setInterval` and after that only from alarms. It locks "on system lock" from `idle`. So an unlocked vault stayed unlocked until its worker happened to restart. Found while building [the tray](../CLAUDE.md#the-tray), which would have made it matter far more: the owner's condition for the tray was that it must not get around Bitwarden's timeout or Onshape's.
 
 **What changed:**
 
@@ -359,6 +359,7 @@ Bitwarden depends on both. It checks its timeout every 10 seconds, for the first
 **Measured:**
 
 - **Real Bitwarden (2026.11.2, no account, the window closed 6 seconds in).** Its timeout check ran every 10 seconds for all 81 seconds watched. Without the change it ran for the last time at 51 seconds.
+- **The fixture.** `npm run smoke-tray` loads `vault-probe`, a stand-in vault with one 45-second alarm, so that its worker is asleep when the alarm comes due. With no window open the vault locks at 45.1 seconds, and it locks when the screen does. Without the change it was still open after 53 seconds and ignored the screen lock.
 - **A real Plasma lock**, in a private KWin session, reached the listener as `locked`. The unlock was not seen there. In the Flatpak the listener hears both, through `--talk-name=org.freedesktop.ScreenSaver`, and nothing once that permission is taken away.
 
 **Not verified:** a real vault locking on its own timeout. That needs the owner's account.

@@ -145,13 +145,12 @@ class ExtensionPopup {
     this.lastClosed = { extId: this.extId, at: Date.now() };
     this.view = null;
     this.extId = null;
-    // This also runs from the window's own 'closed' handler, where the window and its child
-    // views are already gone: touching them then throws "Object has been destroyed" out of
-    // an event handler, which Electron reports as a main-process crash dialog.
-    if (!this.win.isDestroyed()) {
-      this.win.contentView.removeChildView(view);
-      if (!view.webContents.isDestroyed()) view.webContents.close();
-    }
+    // This also runs from the window's own 'closed' handler, where the window is already
+    // gone: touching it then throws "Object has been destroyed" out of an event handler,
+    // which Electron reports as a main-process crash dialog. The popup's page is not gone,
+    // and would run on in the tray.
+    if (!this.win.isDestroyed()) this.win.contentView.removeChildView(view);
+    view.webContents?.close();
     this.onClosed();
   }
 

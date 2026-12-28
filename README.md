@@ -8,6 +8,7 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 
 - Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, extensions, Quit)
 - **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colours and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
+- **Stays in the system tray** when you close the window, so Onshape and Bitwarden are still signed in when you open it again. Their own timeouts keep running, as they would in a browser
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
 - **SpaceMouse support built in** — the bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
 - Chromium's sandbox stays on, and the app has no access to your home folder
@@ -17,7 +18,8 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 
 Known behavior:
 
-- **You sign in on each launch.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk. A browser only appears to remember you because its process keeps running. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
+- **You sign in again after quitting.** Onshape's auth cookies are session-scoped with no "remember me", so nothing is persisted to disk, and closing to the tray keeps you signed in only because the app keeps running, as in a browser. This is a deliberate decision — see [CLAUDE.md](CLAUDE.md).
+- **Closing the window doesn't quit.** Use Quit in the menu or on the tray icon. The first time you close the Flatpak's window, Plasma may ask whether ShapeShell may keep running without one: choose Allow.
 - **An aging SpaceMouse can drop off USB mid-session.** Movement stops on its own; replug the device to carry on.
 - **Installing or removing an extension reaches an open Onshape page only after you reload it**, as in Chrome.
 
@@ -113,6 +115,7 @@ npm start
 | `npm run gpu-check` | Assert hardware WebGL, with a `--disable-gpu` negative control |
 | `npm run test-extensions` | Unit tests for the extension installer and update checks (`TEST_NETWORK=1` adds live downloads) |
 | `npm run smoke-extensions` | Toolbar, popup and Manage Extensions regression test in a real window |
+| `npm run smoke-tray` | Check that closing to the tray keeps sign-ins, and that a vault still locks on time (needs a desktop with a tray) |
 | `npm run smoke-launch` | Check that `npm start` still puts a window on screen |
 | `npm run smoke-bridge-reap` | Check that a crash-orphaned bridge is cleared on the next launch |
 | `npm run fix-sandbox` | Fix `chrome-sandbox` ownership, for running from source |

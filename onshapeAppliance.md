@@ -10,7 +10,7 @@ Fresh, minimal Electron shell for Onshape with the SpaceMouse bridge baked in, p
 > - **`navigator.platform` spoof** — dropped entirely. Onshape no longer gates the SpaceMouse path on it, so there is no CDP debugger and no `src/preload.js`.
 > - **Loopback alias** — dropped. Every `127.x.x.x` address is already bindable and routable on Linux, so the systemd unit, the `pkexec` helper and the whole privileged first-run step do not exist.
 > - **Packaging** — Flatpak only. The AppImage below was dropped at 0.1.0, came back for 0.2.0 because Gear Lever installs it and keeps it updated, and was dropped again on 2026-12-09, before any was published. The "no sandbox surprises" below did not hold: electron-builder's AppImage runs without Chromium's sandbox wherever unprivileged user namespaces are restricted, Ubuntu 24.04+ included. See CLAUDE.md, Packaging.
-> - **"Chrome-less window"** — ShapeShell has a slim toolbar of its own, and on Plasma the desktop's real title bar above it (2026-12-27).
+> - **"Chrome-less window"** — ShapeShell has a slim toolbar of its own, and on Plasma the desktop's real title bar above it (2026-12-27). Closing the last window leaves it in the system tray.
 > - **Stream Deck** — no daemon is built. StreamController matches ShapeShell's `wm_class`; see [docs/streamdeck.md](docs/streamdeck.md).
 
 Goal

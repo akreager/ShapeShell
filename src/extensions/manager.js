@@ -798,8 +798,9 @@ function attachWindow(shellRef) {
 }
 
 function detachWindow(shellRef) {
-  // Read the ids before unregistering: the window is already on its way out.
-  const tabId = shellRef.contentView.webContents.isDestroyed() ? null : shellRef.contentView.webContents.id;
+  // Read the ids before unregistering: the window is already on its way out, and on a forced
+  // exit its page is already gone.
+  const tabId = shellRef.contentView.webContents?.id ?? null;
   const windowId = shellRef.win.isDestroyed() ? null : shellRef.win.id;
   apiHost.unregisterWindow(shellRef);
   if (tabId !== null) emitToAll('tabs.onRemoved', [tabId, { windowId, isWindowClosing: true }]);

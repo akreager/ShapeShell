@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BaseWindow, WebContentsView, Menu, dialog, session, shell, ipcMain, nativeTheme } = require('electron');
+const { app, BaseWindow, WebContentsView, Menu, Tray, dialog, session, shell, ipcMain, nativeTheme } = require('electron');
 const path = require('node:path');
 const desktop = require('./desktop');
 const screenLock = require('./screen-lock');
@@ -40,6 +40,7 @@ const START_URL = 'https://cad.onshape.com';
 const DOCUMENTS_URL = 'https://cad.onshape.com/documents';
 const PARTITION = 'persist:onshape';
 const TOOLBAR_HEIGHT = 32;
+const ICON = path.join(__dirname, '..', 'build', 'icons', '64x64.png');
 const WINDOW_BG = '#1e1e1e';
 const TOOLBAR_BG = '#252526';
 
@@ -81,9 +82,9 @@ const ALLOWED_PERMISSIONS = new Set([
   'pointerLock',
 ]);
 
-// Keyed by the toolbar's webContents.id so an IPC message can only ever act on the
-// window it actually came from.
-const shells = new Map();
+// Every open Onshape window, the one used last at the end: the tray icon works on that one.
+const shells = new Set();
+const lastUsed = () => [...shells].at(-1);
 
 function isOnshapeOrigin(urlString) {
   try {
@@ -128,6 +129,12 @@ function titleSaveDialogs(ses) {
   ses.on('will-download', (_event, item) => {
     item.setSaveDialogOptions({ title: 'Save File' });
   });
+}
+
+// A BaseWindow leaves its views' pages running when it closes (measured on 44.4.1). In the
+// tray that would keep an Onshape page, and with it the Onshape session, alive unseen.
+function closePages(pages) {
+  for (const page of pages) if (!page.isDestroyed()) page.close();
 }
 
 // `adoptedContents` is set when Chromium hands us a child window's webContents via the
@@ -241,7 +248,12 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
       canGoForward: contents.navigationHistory.canGoForward(),
     });
   };
-  win.on('focus', () => { pushState(); desktop.refresh(); });
+  win.on('focus', () => {
+    shells.delete(shellRef);
+    shells.add(shellRef); // now the last one used
+    pushState();
+    desktop.refresh();
+  });
   win.on('blur', pushState);
 
   contents.on('page-title-updated', pushState);
@@ -301,21 +313,21 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   const shellRef = { win, chromeView, contentView, popoverView, extPopup };
   // Extensions see this window as one window holding one tab: the Onshape content view.
   extensions.attachWindow(shellRef);
-  shells.set(chromeView.webContents.id, shellRef);
-  shells.set(popoverView.webContents.id, shellRef);
+  shells.add(shellRef);
 
   if (persistBounds) {
     if (saved.maximized) win.maximize();
     windowState.track(win);
   }
 
+  const pages = [chromeView, popoverView, contentView].map(v => v.webContents);
   win.on('closed', () => {
     stopWatchingExtensions();
     extensions.detachWindow(shellRef);
     extPopup.destroy();
-    shells.delete(chromeView.webContents.id);
-    shells.delete(popoverView.webContents.id);
-    // The Manage window is an accessory: it must not keep the app alive on its own.
+    shells.delete(shellRef);
+    closePages(pages);
+    // The Manage window is an accessory: it goes when the last window does.
     if (shells.size === 0 && manage) manage.win.close();
   });
 
@@ -355,9 +367,7 @@ function manageColors() {
 
 function openManageWindow() {
   if (manage) {
-    if (manage.win.isMinimized()) manage.win.restore();
-    manage.win.show();
-    manage.win.focus();
+    raise(manage.win);
     return manage;
   }
 
@@ -417,7 +427,9 @@ function openManageWindow() {
   const stopWatching = extensions.onCatalogChange(push);
 
   manage = { win, view };
+  const page = view.webContents;
   win.on('closed', () => {
+    closePages([page]);
     stopWatching();
     nativeTheme.off('updated', retheme);
     stopRetheming();
@@ -521,15 +533,11 @@ function registerManageIpc() {
   });
 }
 
-// Resolves the shell an IPC message belongs to, and rejects anything not sent by that
-// window's own toolbar frame.
+// The window an IPC message belongs to: the one whose own toolbar or menu page sent it. From
+// any other page or frame there is none.
 function shellFor(event) {
-  const shellRef = shells.get(event.sender.id);
-  if (!shellRef) return null;
-  const allowed = [shellRef.chromeView, shellRef.popoverView]
-    .map(v => v.webContents.mainFrame);
-  if (!allowed.includes(event.senderFrame)) return null;
-  return shellRef;
+  const sentBy = view => !view.webContents.isDestroyed() && view.webContents.mainFrame === event.senderFrame;
+  return [...shells].find(s => sentBy(s.chromeView) || sentBy(s.popoverView));
 }
 
 // Clicking the toolbar takes keyboard focus away from the content view, and it is not
@@ -612,6 +620,63 @@ function registerIpc() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// System tray
+// ---------------------------------------------------------------------------
+
+// Closing the last window leaves ShapeShell running in the tray, as a browser does, so
+// reopening it finds Bitwarden unlocked and Onshape signed in: both keep that in memory only.
+//
+// It keeps neither of them open longer than they would be anyway. The window is destroyed,
+// not hidden, so no Onshape page is left running to hold its session open and Onshape's idle
+// timeout counts down as it would after closing a browser tab. Bitwarden's own timeout keeps
+// running without a window: see src/extensions/alarms.js.
+let tray = null;
+
+function createTray() {
+  tray = new Tray(ICON);
+  tray.setToolTip('ShapeShell');
+  tray.on('click', openOrRaise);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open ShapeShell', click: openOrRaise },
+    { type: 'separator' },
+    { label: 'Quit', click: () => app.quit() },
+  ]));
+}
+
+/** Opens a window, or brings the one used last to the front. */
+function openOrRaise() {
+  const last = lastUsed();
+  if (last) raise(last.win);
+  else createShellWindow({ persistBounds: true }).win.show();
+}
+
+// KWin lets a window take the focus from another application's only with an activation token.
+// Plasma sends one with each click on a tray icon, but Electron (44.4.1) does not take it, so
+// focus() then does no more than mark the task bar entry. A window that is mapped anew is let
+// through. It may land elsewhere on the screen, so that is only the second try.
+async function raise(win) {
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  if (await focused(win, 150) || win.isDestroyed()) return;
+  win.hide();
+  win.show();
+  await focused(win, 1000);
+}
+
+function focused(win, ms) {
+  if (win.isFocused()) return true;
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      win.off('focus', done);
+      resolve(!win.isDestroyed() && win.isFocused());
+    };
+    const timer = setTimeout(done, ms);
+    win.on('focus', done);
+  });
+}
+
 function main() {
   if (!app.requestSingleInstanceLock()) {
     app.quit();
@@ -620,12 +685,7 @@ function main() {
 
   Menu.setApplicationMenu(null);
 
-  app.on('second-instance', () => {
-    const first = shells.values().next().value;
-    if (!first) return;
-    if (first.win.isMinimized()) first.win.restore();
-    first.win.focus();
-  });
+  app.on('second-instance', openOrRaise);
 
   app.on('child-process-gone', (_e, details) => console.error('[child-process-gone]', details));
 
@@ -645,19 +705,15 @@ function main() {
     // Electron does not remember them across launches.
     await Promise.all([extensions.init(ses), desktop.refresh()]);
 
+    createTray();
     createShellWindow({ persistBounds: true }).win.show();
     // Once per launch, in the background: all it can do is light the dot on Manage
     // Extensions. Nothing is ever installed without the user asking.
     extensions.checkForUpdates();
-
-    app.on('activate', () => {
-      if (shells.size === 0) createShellWindow().win.show();
-    });
   });
 
-  app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
-  });
+  // Without a listener Electron quits here. ShapeShell stays in the tray until Quit.
+  app.on('window-all-closed', () => {});
 }
 
 // Start unless a test harness is driving this module itself (scripts/smoke-extensions.js),

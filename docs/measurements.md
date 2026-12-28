@@ -108,11 +108,40 @@ CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Ev
 | Switching between light and dark while ShapeShell runs | Electron announces it up to 10 ms before the portal has the new colours, so reading them at once got the old ones. They are read 300 ms later |
 | GNOME's look (`XDG_CURRENT_DESKTOP=GNOME`), captured page by page against 0.3.1 | toolbar and Manage window, light and dark, identical to the pixel |
 | Hardware WebGL with the colour switch | `npm run gpu-check` passes, and its negative control fails |
+| Pages left after the window closes | a `BaseWindow` leaves every page of its views running. Closed explicitly, none is left, an open extension popup's included |
+| Tray | the icon appears; clicking it opens a window; a second launch does the same and exits. ~~Clicking it raises a covered window and restores a minimized one~~: that was seen with calls over D-Bus, and real clicks did neither. See [below](#raising-a-window-from-the-tray-2026-12-27) |
+| Leaving | Quit in the tray menu, with no window open, and SIGTERM, with one or without, end the app within 0.3 s, with no bridge or listener left and port 8181 free |
 | Plasma's Global Menu | Electron binds KWin's `org_kde_kwin_appmenu_manager` and then attaches no menu, with `libdbusmenu-glib` present or not. KWrite, in the same session, attaches its own |
 
 **The Flatpak**, built from this code and installed into a copy of the Flatpak directory, with a scratch home:
 
 | Check | Result |
 |---|---|
+| New finish-args | `--talk-name=org.kde.StatusNotifierWatcher` for the tray, `--talk-name=org.freedesktop.ScreenSaver` for the lock screen. It needs no bus name of its own: in the sandbox Chromium registers the icon under its connection's unique name |
 | Desktop colours and font | read from the portal, with no permission |
 | Hardware WebGL, bridge from the page | GTX 1660 with a 32768 maximum texture size; `200` |
+| Quit, with a window open | everything in the sandbox is gone within 0.3 s, in three runs of three |
+| Closing the window | the app stays in the tray with no page. About 5 seconds later the portal asks Plasma whether it may (`NotifyBackground`); unanswered, it keeps running |
+
+### Raising a window from the tray (2026-12-27)
+
+Real pointer clicks in the same off-screen session, with plasmashell's own panel and tray, and another application's window in front. The rules are those of KWin 6.8.4's `mayActivate()` and `mayActivateOnMap()`.
+
+| Way, after a click on the tray icon | Result |
+|---|---|
+| `win.focus()`; the same with `moveTop()`, `app.focus({ steal: true })` or a moment of `setAlwaysOnTop()` | the window stays behind, and its task bar entry asks for attention |
+| Another window of ours, new and focused, that passes the focus on | the new one gets the focus; passing it on is refused, as KWin wants input newer than the click |
+| A child window that closes again | the focus returns to the other application: Electron does not tell Wayland whose child it is |
+| `win.hide()` and `win.show()` | focused about 10 ms later. A maximized window stays maximized; one that isn't is centred |
+| The same for a minimized window | only after `win.restore()` and `win.focus()`; on its own it stays minimized |
+
+| Way, after a choice in the tray icon's menu | Result |
+|---|---|
+| `win.focus()` with Dolphin in front | works, 11 of 12 |
+| `win.focus()` with an Electron window in front | refused, 8 of 8 |
+
+So ShapeShell tries `focus()` for 150 ms and then hides and shows the window. With that, a click brought back a covered, a minimized, a maximized and a closed window and so did a choice in the menu. The Flatpak does the same. A second launch from Plasma's launcher needs only `focus()`, since its token arrives.
+
+A window shown anew keeps its icon and its 3D view.
+
+An open [KWin issue](https://invent.kde.org/plasma/kwin/-/issues/186) aims to stop letting new windows through without a token. From then on the window will stay behind again, unless Electron has learned to take the one Plasma sends.

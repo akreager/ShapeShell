@@ -19,6 +19,7 @@
     "smoke-launch": "bash scripts/smoke-launch.sh",
     "smoke-bridge-reap": "bash scripts/smoke-bridge-reap.sh",
     "smoke-extensions": "bash scripts/run-node-script.sh scripts/smoke-extensions.js",
+    "smoke-tray": "bash scripts/run-node-script.sh scripts/smoke-tray.js",
     "fix-sandbox": "bash scripts/fix-sandbox.sh",
     "fetch-bridge": "bash scripts/fetch-bridge.sh",
     "calibrate": "resources/bridge/spacemouse-bridge -calibrate",
@@ -44,6 +45,7 @@
     },
     "files": [
       "src/**/*",
+      "build/icons/64x64.png",
       "package.json"
     ],
     "extraResources": [
@@ -86,6 +88,7 @@
         "--share=network",
         "--filesystem=/run/spnav.sock",
         "--filesystem=xdg-config/spacemouse-bridge:create",
+        "--talk-name=org.kde.StatusNotifierWatcher",
         "--talk-name=org.freedesktop.ScreenSaver"
       ]
     }
