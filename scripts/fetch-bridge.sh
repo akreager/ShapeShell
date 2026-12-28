@@ -11,8 +11,10 @@
 # Every scripts/bridge-patches/*.patch is applied on top of the pin, in name order, until
 # upstream has the change. 0001 stops a SpaceNavigator's model drifting after the puck is
 # let go: the kernel drops its re-centred (all-zero) reports, so the bridge now treats
-# motion that has not been refreshed for 40 ms as a centred puck. A pin override that
-# already contains a patch fails here; delete the patch when the pin moves past it.
+# motion that has not been refreshed for 40 ms as a centred puck. 0002 adds what the
+# SpaceMouse panel needs: a dead zone for rotation, axis swaps and inversions, a zoom speed
+# for perspective views, and re-reading the settings on SIGHUP. A pin override that already
+# contains a patch fails here; delete the patch when the pin moves past it.
 set -euo pipefail
 
 REPO="https://github.com/kchellappan/spacemouse_linux_ws.git"

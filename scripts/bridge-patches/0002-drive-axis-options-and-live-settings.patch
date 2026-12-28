@@ -1,0 +1,966 @@
+From f223ecfafaab1fff3f8c4953a9563b8151e78398 Mon Sep 17 00:00:00 2001
+From: akreager <5804326+akreager@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 12:55:08 -0500
+Subject: [PATCH] drive: split the dead zones, add axis options, and re-read on
+ SIGHUP
+
+For a settings panel in the application that runs the bridge:
+
+- rotationDeadzone, apart from deadzone. A file without it keeps one dead
+  zone for both, and -deadzone still sets both.
+- swapYZ, and an inversion for each of the six axes. The swap is a quarter
+  turn about X for sliding and turning alike, so nothing is mirrored.
+- zoomSpeed now also sets how fast a perspective view dollies, which used
+  to follow panSpeed. Nothing changes at the default speeds.
+- SIGHUP re-reads the config file. A connected client gets the new
+  settings on its next frame, and whatever a button toggled stays toggled.
+  A file that cannot be read is logged and changes nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cmd/spacemouse-bridge/main.go          |  48 ++++++++++-
+ cmd/spacemouse-bridge/settings.go      |   1 +
+ cmd/spacemouse-bridge/settings_test.go |  63 ++++++++++++++
+ cmd/spacemouse-bridge/uisource.go      |  12 +--
+ docs/09-implementation.md              |   7 +-
+ docs/10-configuration.md               |  21 ++++-
+ internal/config/config.go              |  27 +++++-
+ internal/config/config_test.go         |  52 ++++++++++++
+ internal/nav/nav.go                    |  60 +++++++++++--
+ internal/nav/nav_test.go               | 113 +++++++++++++++++++++++++
+ internal/server/drive.go               |  25 +++++-
+ internal/server/retune_test.go         |  32 +++++++
+ internal/server/server_test.go         |  88 +++++++++++++++++++
+ 13 files changed, 523 insertions(+), 26 deletions(-)
+ create mode 100644 internal/server/retune_test.go
+
+diff --git a/cmd/spacemouse-bridge/main.go b/cmd/spacemouse-bridge/main.go
+index cc16017..ba40d64 100644
+--- a/cmd/spacemouse-bridge/main.go
++++ b/cmd/spacemouse-bridge/main.go
+@@ -12,6 +12,7 @@ import (
+ 	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"math"
+ 	"net"
+ 	"net/http"
+ 	"os"
+@@ -23,6 +24,7 @@ import (
+ 
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/config"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/logbuf"
++	"github.com/kchellappan/spacemouse_linux_ws/internal/nav"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/server"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/spacenav"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/webui"
+@@ -108,13 +110,14 @@ func main() {
+ 	// flag.Visit reports set flags, not defaulted ones.
+ 	setFlags := map[string]bool{}
+ 	flag.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+-	applyFlagOverrides(&settings, setFlags, flagValues{
++	flags := flagValues{
+ 		navMode: *navMode, fullScale: *fullScale, deadzone: *deadzone,
+ 		curve: *exponent, panSpeed: *transSpeed, rotateSpeed: *rotSpeed,
+ 		zoomSpeed: *zoomSpeed, dominantAxis: *dominant,
+ 		noRotate: *noRotate, noTranslate: *noTranslate,
+ 		frameRate: *frameRate, buttons: *buttons,
+-	})
++	}
++	applyFlagOverrides(&settings, setFlags, flags)
+ 
+ 	if *showConfig {
+ 		if err := printConfig(settings, cfgPath); err != nil {
+@@ -191,11 +194,22 @@ func main() {
+ 		version:   version,
+ 		startedAt: time.Now(),
+ 		listen:    net.JoinHostPort(*host, fmt.Sprint(*port)),
+-		settings:  settings,
+ 		paths:     paths,
+ 		clients:   server.NewClients(),
+ 		trust:     newTrustCache(paths, log),
+ 	}
++	ui.settings.Store(&settings)
++
++	var live atomic.Pointer[nav.Config]
++	tuning := settings.Nav()
++	live.Store(&tuning)
++	reloadOnHangup(log, &live, &ui.settings, func() (config.Config, error) {
++		next, err := config.Load(cfgPath)
++		if err == nil {
++			applyFlagOverrides(&next, setFlags, flags)
++		}
++		return next, err
++	})
+ 
+ 	opts := server.Options{
+ 		Log:         log,
+@@ -242,7 +256,7 @@ func main() {
+ 
+ 		opts.OnReady = server.Drive(log, server.DriveOptions{
+ 			Device:    dev,
+-			Config:    settings.Nav(),
++			Config:    &live,
+ 			FrameRate: settings.FrameRate,
+ 			Buttons:   btns,
+ 		})
+@@ -323,6 +337,31 @@ func main() {
+ 	log.Info("stopped")
+ }
+ 
++// reloadOnHangup re-reads the settings on SIGHUP, so that a settings panel can
++// tune a bridge that is running, and a client that is connected, without
++// restarting either. The speeds, dead zones and axis options take effect on the
++// next frame; the buttons and the frame rate are read at start only.
++//
++// A file that cannot be read keeps the settings already in force: half-tuned is
++// better than reset.
++func reloadOnHangup(log *slog.Logger, live *atomic.Pointer[nav.Config], shown *atomic.Pointer[config.Config], load func() (config.Config, error)) {
++	hangup := make(chan os.Signal, 1)
++	signal.Notify(hangup, syscall.SIGHUP)
++	go func() {
++		for range hangup {
++			next, err := load()
++			if err != nil {
++				log.Error("cannot re-read the settings; keeping the current ones", "err", err)
++				continue
++			}
++			tuning := next.Nav()
++			live.Store(&tuning)
++			shown.Store(&next)
++			log.Info("settings re-read")
++		}
++	}()
++}
++
+ // dumpMouse prints device events, so a user can confirm spacenavd and the
+ // hardware work before involving a browser.
+ func dumpMouse(socket string, log *slog.Logger) error {
+@@ -588,6 +627,7 @@ func runCalibrate(socket, cfgPath string, settings config.Config, log *slog.Logg
+ 	// is touching the puck, so a measurement that demands a wider one wins.
+ 	if fullScale > 0 {
+ 		needed := float64(floor) * 1.5 / float64(fullScale)
++		settings.RotationDeadzone = math.Max(settings.RotationDeadzone, needed)
+ 		if needed > settings.Deadzone {
+ 			fmt.Printf("    Raising the dead zone from %.3f to %.3f: the resting offset\n",
+ 				settings.Deadzone, needed)
+diff --git a/cmd/spacemouse-bridge/settings.go b/cmd/spacemouse-bridge/settings.go
+index 486891f..ab85577 100644
+--- a/cmd/spacemouse-bridge/settings.go
++++ b/cmd/spacemouse-bridge/settings.go
+@@ -40,6 +40,7 @@ func applyFlagOverrides(c *config.Config, set map[string]bool, v flagValues) {
+ 	}
+ 	if set["deadzone"] {
+ 		c.Deadzone = v.deadzone
++		c.RotationDeadzone = v.deadzone
+ 	}
+ 	if set["curve"] {
+ 		c.Curve = v.curve
+diff --git a/cmd/spacemouse-bridge/settings_test.go b/cmd/spacemouse-bridge/settings_test.go
+index 66a04be..38e014a 100644
+--- a/cmd/spacemouse-bridge/settings_test.go
++++ b/cmd/spacemouse-bridge/settings_test.go
+@@ -1,10 +1,18 @@
+ package main
+ 
+ import (
++	"io"
++	"log/slog"
++	"os"
++	"path/filepath"
+ 	"reflect"
++	"sync/atomic"
++	"syscall"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/config"
++	"github.com/kchellappan/spacemouse_linux_ws/internal/nav"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/spacenav"
+ )
+ 
+@@ -207,3 +215,58 @@ func TestSaturatedReportsNothingWhenNothingWasDetected(t *testing.T) {
+ 		t.Errorf("peak %d hits %d, want 0 and 0 for an undetected group", peak, hits)
+ 	}
+ }
++
++func TestDeadzoneFlagCoversBothDeadzones(t *testing.T) {
++	c := config.Default()
++	c.Deadzone, c.RotationDeadzone = 0.02, 0.3
++	applyFlagOverrides(&c, map[string]bool{"deadzone": true}, flagValues{deadzone: 0.1})
++	if c.Deadzone != 0.1 || c.RotationDeadzone != 0.1 {
++		t.Errorf("dead zones = %v and %v, want the flag's 0.1 for both", c.Deadzone, c.RotationDeadzone)
++	}
++}
++
++func TestHangupReReadsTheSettings(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "config.json")
++	start := config.Default()
++	tuning := start.Nav()
++	var live atomic.Pointer[nav.Config]
++	var shown atomic.Pointer[config.Config]
++	live.Store(&tuning)
++	shown.Store(&start)
++
++	var loads atomic.Int32
++	reloadOnHangup(slog.New(slog.NewTextHandler(io.Discard, nil)), &live, &shown, func() (config.Config, error) {
++		defer loads.Add(1)
++		return config.Load(path)
++	})
++	// One save and hangup, waited for until the handler has stored its result.
++	save := func(body string) {
++		t.Helper()
++		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		n := loads.Load()
++		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
++			t.Fatal(err)
++		}
++		for deadline := time.Now().Add(5 * time.Second); loads.Load() == n; time.Sleep(time.Millisecond) {
++			if time.Now().After(deadline) {
++				t.Fatal("the hangup was not handled")
++			}
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++
++	save(`{"panSpeed": 2.5}`)
++	if got := live.Load().TranslationSpeed; got != 2.5 {
++		t.Errorf("pan speed = %v, want the file's 2.5", got)
++	}
++	if got := shown.Load().PanSpeed; got != 2.5 {
++		t.Errorf("the status page shows %v, want 2.5", got)
++	}
++
++	save(`{"panSpeed": `)
++	if got := live.Load().TranslationSpeed; got != 2.5 {
++		t.Errorf("an unreadable file changed the pan speed to %v", got)
++	}
++}
+diff --git a/cmd/spacemouse-bridge/uisource.go b/cmd/spacemouse-bridge/uisource.go
+index 86df8fd..da515c4 100644
+--- a/cmd/spacemouse-bridge/uisource.go
++++ b/cmd/spacemouse-bridge/uisource.go
+@@ -2,6 +2,7 @@ package main
+ 
+ import (
+ 	"log/slog"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/certs"
+@@ -21,7 +22,7 @@ type uiState struct {
+ 	listen    string
+ 
+ 	device   *spacenav.Client // nil outside drive mode
+-	settings config.Config
++	settings atomic.Pointer[config.Config]
+ 	paths    certs.Paths
+ 	clients  *server.Clients
+ 
+@@ -32,18 +33,19 @@ type uiState struct {
+ 
+ // snapshot builds the payload the UI renders.
+ func (u *uiState) snapshot() webui.Snapshot {
++	settings := *u.settings.Load()
+ 	s := webui.Snapshot{
+ 		Version:   u.version,
+ 		StartedAt: u.startedAt,
+ 		Listen:    u.listen,
+-		Settings:  u.settings,
++		Settings:  settings,
+ 	}
+ 
+ 	// The scales belong to the settings, not the device, so the page can draw
+ 	// its axes to the right range even when nothing is connected.
+ 	s.Device = webui.Device{
+-		FullScale:         u.settings.FullScale,
+-		RotationFullScale: u.settings.RotationFullScale,
++		FullScale:         settings.FullScale,
++		RotationFullScale: settings.RotationFullScale,
+ 	}
+ 
+ 	if u.device != nil {
+@@ -152,7 +154,7 @@ func (c *trustCache) get() ([]webui.NSSStatus, []string) {
+ // is wrong too, it is the device path or the navigation model. A lookalike in
+ // the page could not distinguish those.
+ func (u *uiState) newScene() webui.SceneStepper {
+-	return newSceneWith(u.settings.Nav(), u.motion)
++	return newSceneWith(u.settings.Load().Nav(), u.motion)
+ }
+ 
+ // motion is the current deflection, or nothing when no device is open.
+diff --git a/docs/09-implementation.md b/docs/09-implementation.md
+index 6d6326c..14739df 100644
+--- a/docs/09-implementation.md
++++ b/docs/09-implementation.md
+@@ -184,17 +184,18 @@ Also verified along the way:
+ 
+ ## Tuning
+ 
+-`-mode drive` flags, all live-adjustable by restarting:
++`-mode drive` flags, all adjustable by restarting (or, set in the config file, by
++SIGHUP; see doc 10):
+ 
+ | Flag | Default | Meaning |
+ |---|---|---|
+ | `-nav-mode` | `object` | `object`: the model follows the cap. `camera`: the camera does. |
+ | `-full-scale` | 350 | Device units at full deflection; take it from `-calibrate`. |
+-| `-deadzone` | 0.06 | Fraction of full scale ignored. Must exceed the resting noise floor. |
++| `-deadzone` | 0.06 | Fraction of full scale ignored, sliding and turning alike. Must exceed the resting noise floor. |
+ | `-curve` | 1.6 | 1 is linear; higher gives finer control near centre. |
+ | `-pan-speed` | 0.9 | Model diagonals per second at full deflection. |
+ | `-rotate-speed` | 1.6 | Radians per second at full deflection. |
+-| `-zoom-speed` | 1.2 | Orthographic zoom, e-foldings per second at full deflection. |
++| `-zoom-speed` | 1.2 | Orthographic zoom, e-foldings per second at full deflection; scales the dolly of a perspective view. |
+ | `-dominant-axis` | off | Use only the strongest axis. |
+ | `-frame-rate` | 60 | Camera updates per second when we drive the clock. |
+ | `-fit-button` | 0 | Device button that frames the model; -1 disables. Unmapped presses are logged so ids can be discovered. |
+diff --git a/docs/10-configuration.md b/docs/10-configuration.md
+index 94af335..b4e6bbd 100644
+--- a/docs/10-configuration.md
++++ b/docs/10-configuration.md
+@@ -53,6 +53,7 @@ documents itself by example.
+   "noiseFloor": 6,
+   "calibratedAt": "2026-09-07T11:25:38-07:00",
+   "deadzone": 0.06,
++  "rotationDeadzone": 0.06,
+   "curve": 1.6,
+   "panSpeed": 0.9,
+   "rotateSpeed": 1.6,
+@@ -60,6 +61,13 @@ documents itself by example.
+   "dominantAxis": false,
+   "enableTranslation": true,
+   "enableRotation": true,
++  "swapYZ": false,
++  "invertX": false,
++  "invertY": false,
++  "invertZ": false,
++  "invertYaw": false,
++  "invertPitch": false,
++  "invertRoll": false,
+   "frameRate": 60,
+   "buttons": { "0": "fit", "1": "menu" }
+ }
+@@ -73,13 +81,17 @@ documents itself by example.
+ | `rotationFullScale` | The same when the cap is **tipped or twisted**. Separate because the two do not share a range — see below. |
+ | `noiseFloor` | Resting offset, recorded for diagnosis. Nothing reads it yet. |
+ | `calibratedAt` | When `-calibrate` last wrote this file. Absent means never. |
+-| `deadzone` | Fraction of full scale to ignore. Must exceed the noise floor or the view drifts when idle (doc 05). |
++| `deadzone` | Fraction of full scale to ignore when sliding. Must exceed the noise floor or the view drifts when idle (doc 05). |
++| `rotationDeadzone` | The same when tipping or twisting. A file without it uses `deadzone` for both. |
+ | `curve` | Response exponent. 1 is linear; higher gives finer control near centre. |
+ | `panSpeed` | Model diagonals per second at full deflection. |
+ | `rotateSpeed` | Radians per second at full deflection. |
+-| `zoomSpeed` | Orthographic zoom, e-foldings per second (doc 09). |
++| `zoomSpeed` | Orthographic zoom, e-foldings per second (doc 09). A perspective view dollies at 0.75 model diagonals per second for each unit of it. |
+ | `dominantAxis` | Use only the strongest axis. Off by default (doc 05). |
+ | `enableTranslation`, `enableRotation` | Gate each half. |
++| `invertX`, `invertY`, `invertZ` | Reverse sliding right, away or up. |
++| `invertPitch`, `invertRoll`, `invertYaw` | Reverse turning about X, Y or Z. |
++| `swapYZ` | Turn the device's axes a quarter turn about X, after the inversions: pushing away pans up and lifting zooms. |
+ | `frameRate` | Camera updates per second when the bridge drives the clock. |
+ | `buttons` | Device button id to action: `none`, `fit`, `menu`, `dominant-axis`, `rotation-lock`. |
+ 
+@@ -93,6 +105,11 @@ would lose a user's calibration without telling them.
+ Writes go to a temporary file and are renamed into place, so an interrupted
+ save cannot leave a half-written file that the next start refuses to parse.
+ 
++Send the bridge **SIGHUP** after changing the file and it reads it again. The
++speeds, dead zones and axis options reach a connected client on its next frame;
++`buttons` and `frameRate` are read at start only. A malformed file is logged
++then, and the settings in force stay.
++
+ ## Schema versions
+ 
+ | Version | Change |
+diff --git a/internal/config/config.go b/internal/config/config.go
+index e6074d1..fd78d10 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -63,8 +63,11 @@ type Config struct {
+ 	// people to ignore warnings.
+ 	CalibratedAt time.Time `json:"calibratedAt"`
+ 
+-	Deadzone float64 `json:"deadzone"`
+-	Curve    float64 `json:"curve"`
++	// Deadzone covers the translation axes and RotationDeadzone the rotation
++	// ones. A file from before the split has only the first, which meant both.
++	Deadzone         float64 `json:"deadzone"`
++	RotationDeadzone float64 `json:"rotationDeadzone"`
++	Curve            float64 `json:"curve"`
+ 
+ 	PanSpeed    float64 `json:"panSpeed"`
+ 	RotateSpeed float64 `json:"rotateSpeed"`
+@@ -74,6 +77,15 @@ type Config struct {
+ 	EnableTranslation bool `json:"enableTranslation"`
+ 	EnableRotation    bool `json:"enableRotation"`
+ 
++	// SwapYZ and the inversions rearrange the device's axes. See nav.Config.
++	SwapYZ      bool `json:"swapYZ"`
++	InvertX     bool `json:"invertX"`
++	InvertY     bool `json:"invertY"`
++	InvertZ     bool `json:"invertZ"`
++	InvertYaw   bool `json:"invertYaw"`
++	InvertPitch bool `json:"invertPitch"`
++	InvertRoll  bool `json:"invertRoll"`
++
+ 	FrameRate int `json:"frameRate"`
+ 
+ 	// Buttons maps a device button id to an action name, e.g. {"0": "fit"}.
+@@ -94,6 +106,7 @@ func Default() Config {
+ 		RotationFullScale: n.RotationFullScale,
+ 		NoiseFloor:        0,
+ 		Deadzone:          n.Deadzone,
++		RotationDeadzone:  n.RotationDeadzone,
+ 		Curve:             n.Exponent,
+ 		PanSpeed:          n.TranslationSpeed,
+ 		RotateSpeed:       n.RotationSpeed,
+@@ -138,6 +151,12 @@ func Load(path string) (Config, error) {
+ 	if err := json.Unmarshal(data, &c); err != nil {
+ 		return Default(), fmt.Errorf("parsing %s: %w", path, err)
+ 	}
++	var split struct {
++		RotationDeadzone *float64 `json:"rotationDeadzone"`
++	}
++	if json.Unmarshal(data, &split) == nil && split.RotationDeadzone == nil {
++		c.RotationDeadzone = c.Deadzone
++	}
+ 
+ 	var modTime time.Time
+ 	if fi, err := os.Stat(path); err == nil {
+@@ -210,6 +229,7 @@ func (c Config) Nav() nav.Config {
+ 	n.FullScale = c.FullScale
+ 	n.RotationFullScale = c.RotationFullScale
+ 	n.Deadzone = c.Deadzone
++	n.RotationDeadzone = c.RotationDeadzone
+ 	n.Exponent = c.Curve
+ 	n.TranslationSpeed = c.PanSpeed
+ 	n.RotationSpeed = c.RotateSpeed
+@@ -217,6 +237,9 @@ func (c Config) Nav() nav.Config {
+ 	n.DominantAxis = c.DominantAxis
+ 	n.EnableTranslation = c.EnableTranslation
+ 	n.EnableRotation = c.EnableRotation
++	n.SwapYZ = c.SwapYZ
++	n.InvertX, n.InvertY, n.InvertZ = c.InvertX, c.InvertY, c.InvertZ
++	n.InvertPitch, n.InvertRoll, n.InvertYaw = c.InvertPitch, c.InvertRoll, c.InvertYaw
+ 	if c.NavMode == "camera" {
+ 		n.Mode = nav.ModeCamera
+ 	}
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+index 40adb17..4db663b 100644
+--- a/internal/config/config_test.go
++++ b/internal/config/config_test.go
+@@ -306,3 +306,55 @@ func TestVersion3FileKeepsItsOwnCalibrationTime(t *testing.T) {
+ 		t.Errorf("calibratedAt = %v, want the recorded %v", got.CalibratedAt, stamp)
+ 	}
+ }
++
++// Before the dead zones were split, one value covered both. Such a file has to
++// keep meaning that, or a widened dead zone would silently shrink for rotation.
++func TestOneDeadzoneInTheFileCoversBoth(t *testing.T) {
++	load := func(body string) Config {
++		t.Helper()
++		path := filepath.Join(t.TempDir(), "config.json")
++		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
++			t.Fatal(err)
++		}
++		c, err := Load(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return c
++	}
++	if c := load(`{"version": 3, "deadzone": 0.12}`); c.RotationDeadzone != 0.12 {
++		t.Errorf("rotationDeadzone = %v, want the file's one dead zone, 0.12", c.RotationDeadzone)
++	}
++	if c := load(`{"version": 3, "deadzone": 0.12, "rotationDeadzone": 0}`); c.Deadzone != 0.12 || c.RotationDeadzone != 0 {
++		t.Errorf("dead zones = %v and %v, want 0.12 and an explicit 0", c.Deadzone, c.RotationDeadzone)
++	}
++}
++
++func TestNavCarriesTheAxisOptions(t *testing.T) {
++	c := Default()
++	if n := c.Nav(); n.SwapYZ || n.InvertX || n.InvertY || n.InvertZ || n.InvertPitch || n.InvertRoll || n.InvertYaw {
++		t.Errorf("the defaults rearrange the axes: %+v", n)
++	}
++	for name, tc := range map[string]struct {
++		set func(*Config)
++		got func(nav.Config) bool
++	}{
++		"swapYZ":      {func(c *Config) { c.SwapYZ = true }, func(n nav.Config) bool { return n.SwapYZ }},
++		"invertX":     {func(c *Config) { c.InvertX = true }, func(n nav.Config) bool { return n.InvertX }},
++		"invertY":     {func(c *Config) { c.InvertY = true }, func(n nav.Config) bool { return n.InvertY }},
++		"invertZ":     {func(c *Config) { c.InvertZ = true }, func(n nav.Config) bool { return n.InvertZ }},
++		"invertPitch": {func(c *Config) { c.InvertPitch = true }, func(n nav.Config) bool { return n.InvertPitch }},
++		"invertRoll":  {func(c *Config) { c.InvertRoll = true }, func(n nav.Config) bool { return n.InvertRoll }},
++		"invertYaw":   {func(c *Config) { c.InvertYaw = true }, func(n nav.Config) bool { return n.InvertYaw }},
++	} {
++		c := Default()
++		tc.set(&c)
++		if !tc.got(c.Nav()) {
++			t.Errorf("%s does not reach the navigation settings", name)
++		}
++	}
++	c.RotationDeadzone = 0.2
++	if n := c.Nav(); n.RotationDeadzone != 0.2 || n.Deadzone != c.Deadzone {
++		t.Errorf("dead zones = %v and %v", n.Deadzone, n.RotationDeadzone)
++	}
++}
+diff --git a/internal/nav/nav.go b/internal/nav/nav.go
+index 65f6886..3b9e815 100644
+--- a/internal/nav/nav.go
++++ b/internal/nav/nav.go
+@@ -47,6 +47,18 @@ type Config struct {
+ 	// It must exceed the device's resting noise floor or the view drifts
+ 	// while nobody is touching it. See docs/05-spacenavd.md.
+ 	Deadzone float64
++	// RotationDeadzone is the same for the rotation axes.
++	RotationDeadzone float64
++
++	// SwapYZ turns the device's axes a quarter turn about X, as if the puck
++	// were mounted on a wall: pushing away pans up, lifting zooms, and
++	// twisting rolls. Sliding and turning go together, so the two stay
++	// consistent and nothing is mirrored.
++	SwapYZ bool
++	// The inversions reverse one device axis each, before any swap, so each
++	// names the gesture it reverses. Pitch, roll and yaw turn about X, Y and Z.
++	InvertX, InvertY, InvertZ          bool
++	InvertPitch, InvertRoll, InvertYaw bool
+ 
+ 	// Exponent shapes the response curve: 1 is linear, higher gives finer
+ 	// control near centre while keeping full speed at the extremes.
+@@ -56,11 +68,13 @@ type Config struct {
+ 	TranslationSpeed float64
+ 	// RotationSpeed is radians per second at full deflection.
+ 	RotationSpeed float64
+-	// ZoomSpeed applies in orthographic views, where dollying the camera
+-	// changes nothing on screen and zoom must scale view.extents instead.
+-	// The scale is exponential so that zooming in and back out returns
+-	// exactly where it started, and so that it is frame-rate independent.
+-	// Units are e-foldings per second at full deflection.
++	// ZoomSpeed is how fast pushing or pulling the cap zooms.
++	//
++	// In orthographic views dollying the camera changes nothing on screen, so
++	// zoom scales view.extents instead. The scale is exponential so that
++	// zooming in and back out returns exactly where it started, and so that
++	// it is frame-rate independent. Units are e-foldings per second at full
++	// deflection. In perspective views it sets the dolly: see dollyPerZoom.
+ 	ZoomSpeed float64
+ 
+ 	// DominantAxis suppresses every axis but the strongest, for users who
+@@ -93,6 +107,7 @@ func DefaultConfig() Config {
+ 		FullScale:         350,
+ 		RotationFullScale: 350,
+ 		Deadzone:          0.06,
++		RotationDeadzone:  0.06,
+ 		Exponent:          1.6,
+ 		TranslationSpeed:  0.9,
+ 		RotationSpeed:     1.6,
+@@ -179,17 +194,39 @@ func (c Config) shapeAll(m spacenav.Motion) axes {
+ 	if rotScale <= 0 {
+ 		rotScale = c.FullScale
+ 	}
++	rot := c
++	rot.Deadzone = c.RotationDeadzone
+ 	a := axes{
+ 		x:  c.shape(m.X, c.FullScale),
+ 		y:  c.shape(m.Y, c.FullScale),
+ 		z:  c.shape(m.Z, c.FullScale),
+-		rx: c.shape(m.RX, rotScale),
+-		ry: c.shape(m.RY, rotScale),
+-		rz: c.shape(m.RZ, rotScale),
++		rx: rot.shape(m.RX, rotScale),
++		ry: rot.shape(m.RY, rotScale),
++		rz: rot.shape(m.RZ, rotScale),
+ 	}
+ 	if c.DominantAxis {
+ 		a = keepLargest(a)
+ 	}
++	return c.rearrange(a)
++}
++
++// rearrange applies the inversions, then the swap.
++func (c Config) rearrange(a axes) axes {
++	flip := func(v *float64, on bool) {
++		if on {
++			*v = -*v
++		}
++	}
++	flip(&a.x, c.InvertX)
++	flip(&a.y, c.InvertY)
++	flip(&a.z, c.InvertZ)
++	flip(&a.rx, c.InvertPitch)
++	flip(&a.ry, c.InvertRoll)
++	flip(&a.rz, c.InvertYaw)
++	if c.SwapYZ {
++		a.y, a.z = -a.z, a.y
++		a.ry, a.rz = -a.rz, a.ry
++	}
+ 	return a
+ }
+ 
+@@ -219,6 +256,11 @@ func (c Config) ShapeIsZero(m spacenav.Motion) bool {
+ 	return c.shapeAll(m).zero()
+ }
+ 
++// dollyPerZoom is how many model diagonals per second a perspective view moves
++// in or out for each unit of ZoomSpeed. At the default speeds it comes to the
++// pan speed, which is what the dolly used before it had a speed of its own.
++const dollyPerZoom = 0.75
++
+ // Step computes the next camera pose. Moved is false when the input is inside
+ // the deadzone and the camera should be left alone.
+ //
+@@ -283,6 +325,8 @@ func (c Config) Step(m spacenav.Motion, dt time.Duration, s Scene) Result {
+ 				out.ExtentsChanged = true
+ 				out.Moved = true
+ 			}
++		} else {
++			local[2] = -a.y * sign * c.ZoomSpeed * dollyPerZoom * diagonal * seconds
+ 		}
+ 
+ 		if local[0] != 0 || local[1] != 0 || local[2] != 0 {
+diff --git a/internal/nav/nav_test.go b/internal/nav/nav_test.go
+index 1bfdf2a..40ae466 100644
+--- a/internal/nav/nav_test.go
++++ b/internal/nav/nav_test.go
+@@ -423,3 +423,116 @@ func TestRotationFallsBackToTranslationScale(t *testing.T) {
+ 		t.Errorf("rotation with no scale of its own = %v, want 1 via the fallback", a.rx)
+ 	}
+ }
++
++func TestRotationHasItsOwnDeadzone(t *testing.T) {
++	c := testConfig()
++	c.Deadzone, c.RotationDeadzone = 0.05, 0.5
++	m := spacenav.Motion{X: 40, RX: 40}
++	a := c.shapeAll(m)
++	if a.x == 0 {
++		t.Error("the slide is past its own dead zone and should count")
++	}
++	if a.rx != 0 {
++		t.Errorf("the tip is inside the rotation dead zone, got %v", a.rx)
++	}
++
++	c.Deadzone, c.RotationDeadzone = 0.5, 0.05
++	a = c.shapeAll(m)
++	if a.x != 0 || a.rx == 0 {
++		t.Errorf("dead zones swapped over: %+v", a)
++	}
++}
++
++func TestInversionsReverseOneAxisEach(t *testing.T) {
++	m := spacenav.Motion{X: 100, Y: 110, Z: 120, RX: 130, RY: 140, RZ: 150}
++	plain := testConfig().shapeAll(m)
++
++	for name, tc := range map[string]struct {
++		set  func(*Config)
++		flip func(*axes)
++	}{
++		"x":     {func(c *Config) { c.InvertX = true }, func(a *axes) { a.x = -a.x }},
++		"y":     {func(c *Config) { c.InvertY = true }, func(a *axes) { a.y = -a.y }},
++		"z":     {func(c *Config) { c.InvertZ = true }, func(a *axes) { a.z = -a.z }},
++		"pitch": {func(c *Config) { c.InvertPitch = true }, func(a *axes) { a.rx = -a.rx }},
++		"roll":  {func(c *Config) { c.InvertRoll = true }, func(a *axes) { a.ry = -a.ry }},
++		"yaw":   {func(c *Config) { c.InvertYaw = true }, func(a *axes) { a.rz = -a.rz }},
++	} {
++		c, want := testConfig(), plain
++		tc.set(&c)
++		tc.flip(&want)
++		if got := c.shapeAll(m); got != want {
++			t.Errorf("invert %s: got %+v, want %+v", name, got, want)
++		}
++	}
++}
++
++// The swap has to be a turn, not a reflection, and the same turn for sliding
++// and for tipping. A mirrored rotation would spin the model the wrong way about
++// one axis, whichever way the inversions were set.
++func TestSwapYZIsOneQuarterTurn(t *testing.T) {
++	c := testConfig()
++	c.SwapYZ = true
++	c.RotationFullScale = c.FullScale // so both halves read 1 at full deflection
++
++	turned := func(m spacenav.Motion) (slide, tip [3]float64) {
++		a := c.shapeAll(m)
++		return [3]float64{a.x, a.y, a.z}, [3]float64{a.rx, a.ry, a.rz}
++	}
++	x, rx := turned(spacenav.Motion{X: 200, RX: 200})
++	y, ry := turned(spacenav.Motion{Y: 200, RY: 200})
++	z, rz := turned(spacenav.Motion{Z: 200, RZ: 200})
++
++	if x != [3]float64{1, 0, 0} || y != [3]float64{0, 0, 1} || z != [3]float64{0, -1, 0} {
++		t.Errorf("sliding: x -> %v, y -> %v, z -> %v; want x, z and -y", x, y, z)
++	}
++	if rx != x || ry != y || rz != z {
++		t.Errorf("tipping turns differently from sliding: %v %v %v", rx, ry, rz)
++	}
++	cross := [3]float64{x[1]*y[2] - x[2]*y[1], x[2]*y[0] - x[0]*y[2], x[0]*y[1] - x[1]*y[0]}
++	for i := range cross {
++		if !almost(cross[i], z[i], 1e-9) {
++			t.Fatalf("x cross y = %v but z = %v: the swap mirrors the device", cross, z)
++		}
++	}
++}
++
++// An inversion names the gesture, so it reverses the same push whether or not
++// the axes are swapped.
++func TestInversionsApplyBeforeTheSwap(t *testing.T) {
++	c := testConfig()
++	c.SwapYZ, c.InvertY = true, true
++	if a := c.shapeAll(spacenav.Motion{Y: 200}); a.z != -1 || a.y != 0 {
++		t.Errorf("pushing away with Y inverted and swapped = %+v, want z = -1", a)
++	}
++}
++
++func TestPerspectiveZoomHasItsOwnSpeed(t *testing.T) {
++	dolly := func(c Config, m spacenav.Motion) [3]float64 {
++		r := c.Step(m, time.Second, identityScene())
++		return [3]float64{r.Camera[12], r.Camera[13], r.Camera[14]}
++	}
++	push := spacenav.Motion{Y: 200}
++	slide := spacenav.Motion{X: 200}
++
++	// At the default speeds it is what it was when the pan speed drove it.
++	c := testConfig()
++	before := c.TranslationSpeed * identityScene().ModelDiagonal
++	if got := dolly(c, push)[2]; !almost(math.Abs(got), before, 1e-9) {
++		t.Errorf("a full push moved %v, want %v as before", got, before)
++	}
++
++	fast := c
++	fast.ZoomSpeed *= 2
++	if got, want := dolly(fast, push)[2], 2*dolly(c, push)[2]; !almost(got, want, 1e-9) {
++		t.Errorf("twice the zoom speed moved %v, want %v", got, want)
++	}
++	if dolly(fast, slide) != dolly(c, slide) {
++		t.Error("the zoom speed changed panning")
++	}
++
++	c.TranslationSpeed *= 2
++	if got := dolly(c, push)[2]; !almost(math.Abs(got), before, 1e-9) {
++		t.Errorf("the pan speed changed zooming: %v, want %v", got, before)
++	}
++}
+diff --git a/internal/server/drive.go b/internal/server/drive.go
+index 14032a7..c880861 100644
+--- a/internal/server/drive.go
++++ b/internal/server/drive.go
+@@ -7,6 +7,7 @@ import (
+ 	"math"
+ 	"strconv"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/nav"
+@@ -54,7 +55,9 @@ const extentsTTL = 2 * time.Second
+ // DriveOptions configures the live navigation loop.
+ type DriveOptions struct {
+ 	Device *spacenav.Client
+-	Config nav.Config
++	// Config is shared so that settings saved while a client is connected
++	// reach it on its next frame. Store a new value to change it.
++	Config *atomic.Pointer[nav.Config]
+ 	// FrameRate is how often the camera is updated when we are driving the
+ 	// clock. The device streams at ~125 Hz, far above display rate, so we
+ 	// sample its latched state on our own timer instead of reacting per
+@@ -114,7 +117,8 @@ func runDrive(ctx context.Context, log *slog.Logger, o DriveOptions, c *navlib.C
+ 	defer tick.Stop()
+ 
+ 	// A local copy: buttons can toggle settings at runtime.
+-	cfg := o.Config
++	shared := o.Config.Load()
++	cfg := *shared
+ 
+ 	log.Info("navigation active",
+ 		"client", c.Info.Name,
+@@ -179,6 +183,11 @@ func runDrive(ctx context.Context, log *slog.Logger, o DriveOptions, c *navlib.C
+ 		now := time.Now()
+ 		last = now
+ 
++		if next := o.Config.Load(); next != shared {
++			cfg = retune(cfg, *shared, *next)
++			shared = next
++		}
++
+ 		handleButtons(ctx, log, o, c, &cfg)
+ 
+ 		// The page tells us when its canvas has focus; respect it or we fight
+@@ -284,6 +293,18 @@ func runDrive(ctx context.Context, log *slog.Logger, o DriveOptions, c *navlib.C
+ 	}
+ }
+ 
++// retune moves a running loop from the old shared settings to the new ones. What
++// a button toggled stays toggled, unless the new settings change that very thing.
++func retune(running, old, next nav.Config) nav.Config {
++	if next.DominantAxis == old.DominantAxis {
++		next.DominantAxis = running.DominantAxis
++	}
++	if next.EnableRotation == old.EnableRotation {
++		next.EnableRotation = running.EnableRotation
++	}
++	return next
++}
++
+ // handleButtons drains any pending device buttons. Buttons are rare and the
+ // loop drains every frame, so the channel cannot back up behind them.
+ func handleButtons(ctx context.Context, log *slog.Logger, o DriveOptions, c *navlib.Controller, cfg *nav.Config) {
+diff --git a/internal/server/retune_test.go b/internal/server/retune_test.go
+new file mode 100644
+index 0000000..f9dd26f
+--- /dev/null
++++ b/internal/server/retune_test.go
+@@ -0,0 +1,32 @@
++package server
++
++import (
++	"testing"
++
++	"github.com/kchellappan/spacemouse_linux_ws/internal/nav"
++)
++
++// A button can lock rotation or filter axes for one gesture. Saving an unrelated
++// setting meanwhile must not undo that, but saving that very setting must win.
++func TestRetuneKeepsWhatAButtonToggled(t *testing.T) {
++	old := nav.DefaultConfig()
++	running := old
++	running.EnableRotation = false
++	running.DominantAxis = true
++
++	next := old
++	next.TranslationSpeed = 3
++	got := retune(running, old, next)
++	if got.TranslationSpeed != 3 {
++		t.Errorf("pan speed = %v, want the new 3", got.TranslationSpeed)
++	}
++	if got.EnableRotation || !got.DominantAxis {
++		t.Errorf("an unrelated change undid the buttons: %+v", got)
++	}
++
++	changed := old
++	changed.EnableRotation = false
++	if got := retune(old, changed, old); !got.EnableRotation {
++		t.Error("switching rotation back on in the settings had no effect")
++	}
++}
+diff --git a/internal/server/server_test.go b/internal/server/server_test.go
+index 3b9ad62..9a5c1d3 100644
+--- a/internal/server/server_test.go
++++ b/internal/server/server_test.go
+@@ -2,13 +2,16 @@ package server_test
+ 
+ import (
+ 	"context"
++	"encoding/binary"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
+ 	"log/slog"
+ 	"math"
++	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"path/filepath"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -17,8 +20,10 @@ import (
+ 
+ 	"github.com/gorilla/websocket"
+ 
++	"github.com/kchellappan/spacemouse_linux_ws/internal/nav"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/navlib"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/server"
++	"github.com/kchellappan/spacemouse_linux_ws/internal/spacenav"
+ 	"github.com/kchellappan/spacemouse_linux_ws/internal/wamp"
+ )
+ 
+@@ -561,3 +566,86 @@ func TestParseButtonsAcceptsEveryAction(t *testing.T) {
+ 		}
+ 	}
+ }
++
++// heldPuck is a spacenavd that reports the same deflection at the device's rate
++// until the test ends.
++func heldPuck(t *testing.T, x int32) *spacenav.Client {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "s")
++	ln, err := net.Listen("unix", path)
++	if err != nil {
++		t.Fatalf("listen: %v", err)
++	}
++	t.Cleanup(func() { ln.Close() })
++	go func() {
++		conn, err := ln.Accept()
++		if err != nil {
++			return
++		}
++		defer conn.Close()
++		frame := make([]byte, 32) // type 0, motion; then x and seven more words
++		binary.LittleEndian.PutUint32(frame[4:8], uint32(x))
++		for {
++			if _, err := conn.Write(frame); err != nil {
++				return
++			}
++			time.Sleep(8 * time.Millisecond)
++		}
++	}()
++	dev, err := spacenav.Dial(path, quietLogger())
++	if err != nil {
++		t.Fatalf("dial spacenavd: %v", err)
++	}
++	t.Cleanup(func() { dev.Close() })
++	return dev
++}
++
++// Tuning is done by feel: a changed setting has to reach the page that is
++// already connected, with the puck still in hand.
++func TestSettingsReachAConnectedClient(t *testing.T) {
++	cfg := nav.DefaultConfig()
++	var live atomic.Pointer[nav.Config]
++	live.Store(&cfg)
++
++	srv := httptest.NewServer(server.New(server.Options{
++		Log: quietLogger(),
++		OnReady: server.Drive(quietLogger(), server.DriveOptions{
++			Device: heldPuck(t, 350), Config: &live,
++		}),
++	}))
++	defer srv.Close()
++
++	c := dialFake(t, "ws"+strings.TrimPrefix(srv.URL, "http"), map[string]any{
++		navlib.PropViewAffine:   []float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10, 1},
++		navlib.PropModelExtents: []float64{-1, -1, -1, 1, 1, 1},
++	})
++	c.handshake(navlib.ClientInfo{Name: "tuning-test", Version: 0.8, RowMajorOrder: boolPtr(false)})
++
++	cameraX := func() float64 {
++		c.mu.Lock()
++		defer c.mu.Unlock()
++		raw, ok := c.props[navlib.PropViewAffine].(json.RawMessage)
++		var v []float64
++		if !ok || json.Unmarshal(raw, &v) != nil || len(v) != 16 {
++			return 0
++		}
++		return v[12]
++	}
++	reaches := func(what string, there func(x float64) bool) float64 {
++		t.Helper()
++		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
++			if x := cameraX(); there(x) {
++				return x
++			}
++		}
++		t.Fatalf("%s: the camera is at x = %v", what, cameraX())
++		return 0
++	}
++
++	reaches("a push right should move the camera left", func(x float64) bool { return x < -0.2 })
++	inverted := cfg
++	inverted.InvertX = true
++	live.Store(&inverted)
++	turned := cameraX()
++	reaches("inverting X should turn it round", func(x float64) bool { return x > turned+0.2 })
++}

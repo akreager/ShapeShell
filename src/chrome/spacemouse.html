@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>SpaceMouse</title>
+<style>
+  /* --desktop-* come from src/desktop.js, on Plasma only. Elsewhere this matches the menu. */
+  :root {
+    --panel: var(--desktop-window, #303033); --field: var(--desktop-view, #252526); --button: var(--desktop-button, #3a3a3e);
+    --fg: var(--desktop-text, #e4e4e4); --fg-dim: var(--desktop-dim, #9a9aa0); --err: var(--desktop-bad, #f07a70);
+    --line: var(--desktop-line, #4a4a4f); --edge: color-mix(in srgb, var(--panel), var(--fg) 30%);
+    --accent: var(--desktop-highlight, #3d6fc4); --radius: var(--desktop-radius, 6px);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--panel);
+    color: var(--fg);
+    font: var(--desktop-font-size, 13px)/1.2 var(--desktop-font-family, system-ui), sans-serif;
+    user-select: none;
+    cursor: default;
+  }
+  #panel { width: max-content; padding: 14px 16px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+  section { display: grid; grid-template-columns: 76px 124px 130px 58px; gap: 8px 12px; align-items: center; }
+  section + section, footer { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+  h2 { margin: 0; font: inherit; color: var(--fg-dim); }
+  .row { display: grid; grid-column: 2 / -1; grid-template-columns: subgrid; align-items: center; }
+  .row span { text-align: right; }
+  .options { grid-column: 3 / -1; display: grid; gap: 9px; }
+  section:has(.options) { align-items: start; }
+
+  input { margin: 0; color: inherit; font: inherit; }
+  :focus-visible { outline: 0; }
+  input[type="range"] { appearance: none; width: 100%; height: 20px; background: none; }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(to right, var(--accent) var(--at), var(--line) var(--at));
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    margin-top: -6px;
+    border: 1px solid var(--edge);
+    border-radius: 50%;
+    background: var(--button);
+  }
+  input[type="range"]:is(:hover, :active, :focus-visible)::-webkit-slider-thumb { border-color: var(--accent); }
+  input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--accent); }
+  input[type="number"] {
+    width: 100%;
+    padding: 4px 6px;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    background: var(--field);
+    text-align: center;
+    user-select: text;
+  }
+  input[type="number"]::-webkit-inner-spin-button { appearance: none; }
+  input[type="number"]:is(:hover, :focus) { border-color: var(--accent); }
+  label.option { display: flex; align-items: center; gap: 7px; }
+  input[type="checkbox"] {
+    appearance: none;
+    display: grid;
+    flex: none;
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+    background: var(--field);
+  }
+  input[type="checkbox"]:checked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 50%, var(--field)); }
+  input[type="checkbox"]:checked::before {
+    content: '';
+    background: var(--fg);
+    clip-path: polygon(17% 48%, 40% 70%, 83% 24%, 91% 32%, 40% 85%, 9% 56%);
+  }
+  label.option:hover input, input[type="checkbox"]:focus-visible { border-color: var(--accent); }
+  input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 1px var(--accent); }
+
+  footer { display: flex; justify-content: center; gap: 8px; }
+  button {
+    min-width: 84px;
+    padding: 6px 12px;
+    border: 1px solid var(--edge);
+    border-radius: var(--radius);
+    background: var(--button);
+    color: inherit;
+    font: inherit;
+    cursor: default;
+  }
+  button:is(:hover, :focus-visible) { border-color: var(--accent); }
+  button:active { background: color-mix(in srgb, var(--accent) 33%, var(--button)); }
+  #error { width: 424px; margin: 0; padding-top: 12px; color: var(--err); user-select: text; overflow-wrap: anywhere; }
+  #error:empty { display: none; }
+</style>
+</head>
+<body>
+<main id="panel" aria-label="SpaceMouse">
+  <div id="settings"></div>
+  <p id="error" role="alert"></p>
+  <footer>
+    <button id="defaults">Defaults</button>
+    <button id="close">Close</button>
+  </footer>
+</main>
+<script>
+  const api = window.spaceMouseApi;
+  const panel = document.getElementById('panel');
+
+  // The bridge's own names and units: see "SpaceMouse sensitivity" in CLAUDE.md.
+  const SLIDERS = [
+    ['Speed:', { min: 0.1, max: 5, step: 0.05 }, [
+      ['panSpeed', 'Translate'], ['rotateSpeed', 'Rotation'], ['zoomSpeed', 'Zoom']]],
+    ['Deadzone:', { min: 0, max: 0.5, step: 0.01 }, [
+      ['deadzone', 'Translation/Zoom'], ['rotationDeadzone', 'Rotation']]],
+  ];
+  const OPTIONS = [
+    ['swapYZ', 'Swap Y/Z axes'], ['invertX', 'Invert X axis'], ['invertY', 'Invert Y axis'], ['invertZ', 'Invert Z axis'],
+    ['invertYaw', 'Invert Yaw axis'], ['invertPitch', 'Invert Pitch axis'], ['invertRoll', 'Invert Roll axis'],
+  ];
+
+  let values = null;
+  let defaults = null;
+  const shows = {}; // setting -> function that shows a value in its controls
+
+  function show(settings) {
+    values = settings;
+    for (const [key, display] of Object.entries(shows)) display(values[key]);
+  }
+
+  async function save(changes) {
+    show({ ...values, ...changes });
+    const result = await api.save(values);
+    document.getElementById('error').textContent = result?.error ?? '';
+  }
+
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+
+  function slider(key, name, { min, max, step }) {
+    const range = make('input', { type: 'range', min, max, step, ariaLabel: name });
+    const box = make('input', { type: 'number', min, max, step, ariaLabel: `${name}, exact value` });
+    const drawn = value => range.style.setProperty('--at', `${100 * (Math.min(max, Math.max(min, value)) - min) / (max - min)}%`);
+    shows[key] = (value) => {
+      range.value = value;
+      box.value = value.toFixed(2);
+      drawn(value);
+    };
+    range.addEventListener('input', () => { box.value = range.valueAsNumber.toFixed(2); drawn(range.valueAsNumber); });
+    range.addEventListener('change', () => save({ [key]: range.valueAsNumber }));
+    box.addEventListener('change', () => {
+      const typed = box.valueAsNumber;
+      save({ [key]: Number.isFinite(typed) ? Math.min(max, Math.max(min, typed)) : values[key] });
+    });
+    return make('div', { className: 'row' }, make('span', { textContent: name }), range, box);
+  }
+
+  function option(key, name) {
+    const box = make('input', { type: 'checkbox' });
+    shows[key] = (value) => { box.checked = value; };
+    box.addEventListener('change', () => save({ [key]: box.checked }));
+    return make('label', { className: 'option' }, box, name);
+  }
+
+  document.getElementById('settings').append(
+    ...SLIDERS.map(([title, range, rows]) => make('section', {}, make('h2', { textContent: title }),
+      ...rows.map(([key, name]) => slider(key, name, range)))),
+    make('section', {}, make('h2', { textContent: 'Options:' }),
+      make('div', { className: 'options' }, ...OPTIONS.map(([key, name]) => option(key, name)))),
+  );
+
+  document.getElementById('defaults').addEventListener('click', () => {
+    save(Object.fromEntries(Object.keys(shows).map(key => [key, defaults[key]])));
+  });
+  document.getElementById('close').addEventListener('click', () => api.close());
+
+  // The puck works again as soon as the pointer is done, except while a number is being typed.
+  window.addEventListener('pointerup', (e) => { if (e.target.type !== 'number') api.release(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') api.close();
+    if (e.key === 'Enter' && e.target.type === 'number') api.release();
+  });
+
+  api.settings().then((result) => {
+    if (result.error) {
+      // Nothing to show and nothing to save over: the file is the user's to mend.
+      document.getElementById('settings').remove();
+      document.getElementById('defaults').remove();
+      document.getElementById('error').textContent = result.error;
+    } else {
+      defaults = result.defaults;
+      show(result.current);
+    }
+    const report = () => api.resize(panel.offsetWidth, panel.offsetHeight);
+    report();
+    new ResizeObserver(report).observe(panel);
+  });
+</script>
+</body>
+</html>

@@ -26,7 +26,7 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 | Area | Decision | Reason |
 |---|---|---|
 | Engine | Electron | Tauri's WebKitGTK backend has WebGL/three.js instability on Linux — breaks Onshape's viewport. A Chromium fork is disproportionate (100GB+ disk, 16GB+ RAM, patch burden). |
-| Bridge | `kchellappan/spacemouse_linux_ws` (Go), built into `resources/bridge/` by `npm run fetch-bridge` | Still the single static binary that bundles into `extraResources` with zero runtime deps; built from a pinned commit rather than committed, since it is 7.7MB and Go is already a build-time dependency. Changes it needs before upstream has them are carried as patches in `scripts/bridge-patches/`, not a fork; so far one, the [runaway fix](#the-model-ran-away-after-the-puck-was-let-go--fixed-by-a-patch-on-the-bridge). |
+| Bridge | `kchellappan/spacemouse_linux_ws` (Go), built into `resources/bridge/` by `npm run fetch-bridge` | Still the single static binary that bundles into `extraResources` with zero runtime deps; built from a pinned commit rather than committed, since it is 7.7MB and Go is already a build-time dependency. Changes it needs before upstream has them are carried as patches in `scripts/bridge-patches/`, not a fork; so far two, the [runaway fix](#the-model-ran-away-after-the-puck-was-let-go--fixed-by-a-patch-on-the-bridge) and what the [SpaceMouse panel](#spacemouse-sensitivity) needs. |
 | ~~`navigator.platform` spoof~~ | **DROPPED — no longer needed.** | Onshape no longer gates the SpaceMouse path on `navigator.platform`. Verified 2026-09-17 against the live bundle `woolsthorpe.1b7f617f1ff70058bc61.js`: `navigator.platform` appears exactly once, in a generic OS classifier; `Win32` appears zero times; and `_3Dconnexion.prototype.connect` fires its XHR unconditionally. No CDP injection, no Tampermonkey. |
 | Cert trust | `session.setCertificateVerifyProc` scoped to `127.51.68.120:8181` only | Never import the bridge's self-signed CA into the OS/browser trust store. |
 | ~~Loopback alias~~ | **DROPPED — not needed on Linux.** | The kernel installs a `local 127.0.0.0/8 dev lo` route, so *every* `127.x.x.x` address is bindable and routable with no configuration. Measured: bound `127.51.68.120:8181` and completed a round-trip with no alias present, and the bridge serves there unprivileged. The original assumption came from macOS, where only `127.0.0.1` is routed to `lo0`. This deletes the `pkexec` helper, the systemd unit and the whole privileged first-run step, and makes the app portable to any Linux machine. |
@@ -41,22 +41,24 @@ ShapeShell/
 │   ├── main.js              # Electron main process, the tray included
 │   ├── desktop.js           # title bar, colours and font on Plasma
 │   ├── screen-lock.js       # hears Plasma's lock screen, for extensions
+│   ├── spacemouse-panel.js  # the SpaceMouse panel's view and IPC
 │   ├── chrome/              # toolbar.html, popover.html, preload.js,
-│   │                        #   manage.html + manage-preload.js (Manage Extensions window)
+│   │                        #   manage.html + manage-preload.js (Manage Extensions window),
+│   │                        #   spacemouse.html + spacemouse-preload.js (SpaceMouse panel)
 │   ├── extensions/          # manager.js (loading + chrome.action state), api-host.js
 │   │                        #   (tabs/windows/webNavigation), popup.js (action popup host),
 │   │                        #   preload.js (in-extension shim), install.js + allowlist.js
 │   │                        #   + allowlist.json + crx.js + zip.js (install pipeline),
 │   │                        #   updates.js (store update check + downloads),
 │   │                        #   alarms.js (chrome.alarms, which Electron never fires)
-│   ├── bridge.js            # spawns/stops the bridge, pins its TLS cert
+│   ├── bridge.js            # spawns/stops the bridge, pins its TLS cert, reads and writes its settings
 │   └── window-state.js      # window bounds persistence
 ├── resources/
 │   └── bridge/               # gitignored; built by scripts/fetch-bridge.sh:
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
 │                             #   render-icons, release, ext-survey, test-extensions,
-│                             #   smoke-extensions, smoke-tray, smoke-launch,
+│                             #   smoke-extensions, smoke-tray, smoke-spacemouse, smoke-launch,
 │                             #   smoke-bridge-reap, tray-client (the desktop's side of the tray icon, for the tests),
 │                             #   run-node-script (+ fixtures/), bridge-patches/ (applied by fetch-bridge)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
@@ -94,7 +96,7 @@ Radius must be **8, not GNOME's 15**: Chromium declares an opaque region that ca
 When `XDG_CURRENT_DESKTOP` names KDE, `src/desktop.js` hands the window over to the desktop (2026-12-27, Plasma 6.8; numbers in [docs/measurements.md](docs/measurements.md#plasma-the-tray-and-the-spacemouse-panel-2026-12-27)):
 
 - **KWin draws the title bar, the frame and the corners.** ShapeShell passes no `titleBarStyle`, its own corners are square, and its title text is hidden because KWin's bar has it. This costs about 28 px of height over the old arrangement. Folding ShapeShell's buttons into KWin's bar isn't possible from Electron.
-- **The toolbar, menu and Manage window take the desktop's colours and font.** They come from the desktop portal (`org.kde.kdeglobals.*`, read with `gdbus`), which works in the Flatpak with no permission. They reach our pages as `--desktop-*` CSS variables, which each page maps onto its own, with its GNOME colours as the fallback. The Onshape page is never touched.
+- **The toolbar, menu, SpaceMouse panel and Manage window take the desktop's colours and font.** They come from the desktop portal (`org.kde.kdeglobals.*`, read with `gdbus`), which works in the Flatpak with no permission. They reach our pages as `--desktop-*` CSS variables, which each page maps onto its own, with its GNOME colours as the fallback. The Onshape page is never touched.
 - **One Chromium switch, `disable-features=WaylandWpColorManagerV1`**, and only here. Chromium tags its surfaces as sRGB and KWin then lightens their dark tones, so a toolbar in the title bar's own colour did not match it.
 - **Plasma's Global Menu is out of reach** (asked for 2026-12-27, to save the toolbar's height). Electron hands its menu to the panel for X11 windows only. Under Wayland the menu has to be attached to the window's surface (`org_kde_kwin_appmenu`), which Electron 44.4.1 never does and offers no API for. An X11 window could have it, but the Flatpak would then need the X11 socket.
 - **`desktop.js` also hides `.titlebar` and `.title`** in every page it dresses. Don't use those class names for anything that must show.
@@ -160,7 +162,13 @@ Note the failure mode the bridge's own docs warn about: **an XHR to an untrusted
 
 ### SpaceMouse sensitivity
 
-Tuning lives in the bridge's own config at `~/.config/spacemouse-bridge/config.json`, **not** in this app and not in spacenavd. The app deliberately spawns the bridge with no motion flags (only `-no-auto-trust`, `-cert-dir`, `-host`, `-port`), and the bridge's precedence is *explicit flag > config file > built-in default* — so whatever is in that file wins, and takes effect on the next app launch. `npm run bridge-config` prints the effective settings.
+Tuning lives in the bridge's own config at `~/.config/spacemouse-bridge/config.json`, **not** in this app and not in spacenavd. The app deliberately spawns the bridge with no motion flags (only `-no-auto-trust`, `-cert-dir`, `-host`, `-port`, `-config`), and the bridge's precedence is *explicit flag > config file > built-in default* — so whatever is in that file wins. `npm run bridge-config` prints the effective settings.
+
+**SpaceMouse… in the menu** (2026-12-27) sets the three speeds, a dead zone each for sliding and turning, a Y/Z swap and an inversion for each axis. It is laid out after the 3Dconnexion dialog in Creality Print, which the owner asked for.
+
+- **A change applies at once.** `saveSettings()` in `src/bridge.js` writes only the panel's own keys, leaves the calibration and everything else in the file alone, and sends the bridge SIGHUP to re-read it. A hand edit still waits for the next launch, or `pkill -HUP spacemouse-brid`.
+- **It lies over the Onshape page, not in a window of its own,** because Onshape ignores the puck while its page lacks the keyboard focus. The panel opens without taking the focus and gives it back after every click, so the puck works while you tune.
+- **The dead zones, swap, inversions, zoom speed in perspective views and SIGHUP are bridge patch 0002.** Its Go tests check the motion each setting produces. `npm run smoke-spacemouse` checks the panel against the real bridge with a throwaway settings file.
 
 **Calibration is done** (2026-09-17) and it did *not* change the speed: this SpaceNavigator measures `fullScale` 332 sliding / 350 tipping, i.e. essentially the built-in 350 default, with a resting noise floor of 0 and all six axes clean. So the earlier theory that slowness came from an underestimated full scale was wrong. The levers that actually matter are `panSpeed` (model diagonals/sec), `rotateSpeed` (rad/sec), `zoomSpeed` (e-foldings/sec), and `curve` — `curve` is 1.6, where higher means finer control near centre, so lowering it toward 1.0 makes small deflections noticeably faster. `deadzone` (0.06) sets ignored travel.
 
@@ -268,7 +276,7 @@ Reordered 2026-09-17: packaging moved ahead of the Stream Deck work, which was a
 7. ~~**Stream Deck daemon**~~ — DONE by deletion (2026-09-22). StreamController does the whole job, including the auto-switch-on-focus that was only a stretch goal here, so no daemon, udev rule or shortcut map was written. Configured against ShapeShell's `wm_class` and verified on the Stream Deck MK.2 (`0fd9:0080`). See [docs/streamdeck.md](docs/streamdeck.md).
 8. ~~**Extensions**~~ — DONE (added 2026-09-19, after the original seven; merged 2026-10-31 for 0.2.0). Chrome extensions from a supported list, with a toolbar tray, popups and the Manage Extensions window; nothing is installed by default. See [docs/extensions-plan.md](docs/extensions-plan.md).
 
-Unscheduled work, so far a SpaceMouse settings panel, is in [docs/backlog.md](docs/backlog.md).
+Unscheduled work, so far the rest of the SpaceMouse panel, is in [docs/backlog.md](docs/backlog.md).
 
 ## GPU, sandbox and environment
 
@@ -327,7 +335,9 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] The toolbar matches Plasma's title bar, dark and light, focused and not; GNOME's look is unchanged from 0.3.1 — screenshots compared to the pixel, 2026-12-27
 - [x] The tray keeps sign-ins and nothing else: no page left, the vault locks on time and with the screen, Quit quits — `npm run smoke-tray`, with the old code as its control, and the check real Bitwarden runs, in a profile with no account, 2026-12-27
 - [x] A click on the tray icon brings the window forward from behind another application's, minimized and maximized too, and StreamController's KWin script reports its title as before — real clicks, off-screen, 2026-12-27
+- [x] The SpaceMouse panel shows, saves and applies settings — `npm run smoke-spacemouse`, 2026-12-27
 - [ ] A real vault, unlocked, locks on its own timeout with the window closed — the owner's account
+- [ ] The SpaceMouse panel with the puck in hand — the owner's
 - [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof

@@ -106,12 +106,13 @@ CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Ev
 | Toolbar against KWin's title bar, pixels from a screenshot | identical in all four cases: Breeze Dark `#292c30` focused and `#202326` not, Breeze Light `#dee0e2` and `#eff0f1` |
 | The same without the colour switch | a toolbar painted `#292c30` came out as `#2d3033`: KWin lightens the dark tones of a surface tagged sRGB, which Chromium's are |
 | Switching between light and dark while ShapeShell runs | Electron announces it up to 10 ms before the portal has the new colours, so reading them at once got the old ones. They are read 300 ms later |
-| GNOME's look (`XDG_CURRENT_DESKTOP=GNOME`), captured page by page against 0.3.1 | toolbar and Manage window, light and dark, identical to the pixel |
+| GNOME's look (`XDG_CURRENT_DESKTOP=GNOME`), captured page by page against 0.3.1 | toolbar and Manage window, light and dark, identical to the pixel; the menu differs only by its new entry |
 | Hardware WebGL with the colour switch | `npm run gpu-check` passes, and its negative control fails |
 | Pages left after the window closes | a `BaseWindow` leaves every page of its views running. Closed explicitly, none is left, an open extension popup's included |
 | Tray | the icon appears; clicking it opens a window; a second launch does the same and exits. ~~Clicking it raises a covered window and restores a minimized one~~: that was seen with calls over D-Bus, and real clicks did neither. See [below](#raising-a-window-from-the-tray-2026-12-27) |
 | Leaving | Quit in the tray menu, with no window open, and SIGTERM, with one or without, end the app within 0.3 s, with no bridge or listener left and port 8181 free |
 | Plasma's Global Menu | Electron binds KWin's `org_kde_kwin_appmenu_manager` and then attaches no menu, with `libdbusmenu-glib` present or not. KWrite, in the same session, attaches its own |
+| SpaceMouse panel, worked with real pointer and key events | a drag, a tick and a typed number each save and reach the running bridge. Keys go to Onshape again after a click, a drag or Enter, and stay in the panel while a number is typed |
 
 **The Flatpak**, built from this code and installed into a copy of the Flatpak directory, with a scratch home:
 
@@ -120,6 +121,7 @@ CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Ev
 | New finish-args | `--talk-name=org.kde.StatusNotifierWatcher` for the tray, `--talk-name=org.freedesktop.ScreenSaver` for the lock screen. It needs no bus name of its own: in the sandbox Chromium registers the icon under its connection's unique name |
 | Desktop colours and font | read from the portal, with no permission |
 | Hardware WebGL, bridge from the page | GTX 1660 with a 32768 maximum texture size; `200` |
+| SpaceMouse panel | saves to the host's `~/.config/spacemouse-bridge/`, and the bridge re-reads it |
 | Quit, with a window open | everything in the sandbox is gone within 0.3 s, in three runs of three |
 | Closing the window | the app stays in the tray with no page. About 5 seconds later the portal asks Plasma whether it may (`NotifyBackground`); unanswered, it keeps running |
 

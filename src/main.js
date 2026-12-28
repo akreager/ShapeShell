@@ -8,6 +8,7 @@ const windowState = require('./window-state');
 const bridge = require('./bridge');
 const extensions = require('./extensions/manager');
 const { ExtensionPopup } = require('./extensions/popup');
+const { SpaceMousePanel, registerSpaceMouseIpc } = require('./spacemouse-panel');
 
 // ---------------------------------------------------------------------------
 // Chromium switches: NONE, except the one src/desktop.js sets on Plasma.
@@ -199,6 +200,14 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   popoverView.setVisible(false);
   desktop.dress(popoverView.webContents);
 
+  const mousePanel = new SpaceMousePanel({
+    win,
+    contentView,
+    below: popoverView,
+    toolbarHeight: TOOLBAR_HEIGHT,
+    cornerRadius: POPUP_RADIUS,
+  });
+
   // Z-order is load-bearing. The toolbar sits BELOW the content view and extends
   // 2*radius past the seam, so the content view's (unavoidably uniform) rounded TOP
   // corners reveal toolbar colour rather than see-through notches. The popover is on
@@ -221,6 +230,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     contentView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: w, height: Math.max(0, h - TOOLBAR_HEIGHT) });
     popoverView.setBounds({ x: 0, y: 0, width: w, height: h });
     extPopup.layout();
+    mousePanel.layout();
   };
   win.contentView.on('bounds-changed', layout);
   win.on('resize', layout);
@@ -310,7 +320,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   };
   const stopWatchingExtensions = extensions.onChange(pushExtensions);
 
-  const shellRef = { win, chromeView, contentView, popoverView, extPopup };
+  const shellRef = { win, chromeView, contentView, popoverView, extPopup, mousePanel };
   // Extensions see this window as one window holding one tab: the Onshape content view.
   extensions.attachWindow(shellRef);
   shells.add(shellRef);
@@ -325,6 +335,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     stopWatchingExtensions();
     extensions.detachWindow(shellRef);
     extPopup.destroy();
+    mousePanel.close();
     shells.delete(shellRef);
     closePages(pages);
     // The Manage window is an accessory: it goes when the last window does.
@@ -608,6 +619,7 @@ function registerIpc() {
       case 'reload': contents.reload(); break;
       case 'home': contents.loadURL(DOCUMENTS_URL); break;
       case 'newWindow': createShellWindow().win.show(); break;
+      case 'spaceMouse': shellRef.mousePanel.open(); break;
       case 'manageExtensions':
         // Hidden without refocusing Onshape, which would pull focus back from the new window.
         shellRef.popoverView.setVisible(false);
@@ -701,6 +713,7 @@ function main() {
     bridge.start();
     registerIpc();
     registerManageIpc();
+    registerSpaceMouseIpc();
     // Before any window exists: extensions must be loaded before the first navigation, and
     // Electron does not remember them across launches.
     await Promise.all([extensions.init(ses), desktop.refresh()]);
