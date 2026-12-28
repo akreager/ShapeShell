@@ -1,8 +1,9 @@
 'use strict';
 
-const { app, BaseWindow, WebContentsView, Menu, Tray, dialog, session, shell, ipcMain, nativeTheme } = require('electron');
+const { app, BaseWindow, WebContentsView, Menu, Tray, dialog, session, shell, ipcMain, nativeImage, nativeTheme } = require('electron');
 const path = require('node:path');
 const desktop = require('./desktop');
+const layouts = require('./layouts');
 const screenLock = require('./screen-lock');
 const windowState = require('./window-state');
 const bridge = require('./bridge');
@@ -41,7 +42,7 @@ app.setDesktopName('io.github.akreager.ShapeShell.desktop');
 const START_URL = 'https://cad.onshape.com';
 const DOCUMENTS_URL = 'https://cad.onshape.com/documents';
 const PARTITION = 'persist:onshape';
-const TOOLBAR_HEIGHT = 32;
+const { TOOLBAR_HEIGHT } = layouts;
 const ICON = path.join(__dirname, '..', 'build', 'icons', '64x64.png');
 const WINDOW_BG = '#1e1e1e';
 const TOOLBAR_BG = '#252526';
@@ -166,9 +167,19 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     sandbox: true,
   };
 
-  const chromeView = new WebContentsView({ webPreferences: chromeUi });
-  chromeView.setBackgroundColor(desktop.colors()?.header ?? TOOLBAR_BG);
-  desktop.dress(chromeView.webContents);
+  // The toolbar, which can also stand at the side, and the menu that opens from it. With the
+  // menu in the tray icon the window has neither, and the page is all there is.
+  const layoutName = layouts.current();
+  const hasBar = layoutName !== 'tray';
+  const chromeView = hasBar ? new WebContentsView({ webPreferences: chromeUi }) : null;
+  const popoverView = hasBar ? new WebContentsView({ webPreferences: chromeUi }) : null;
+  if (hasBar) {
+    chromeView.setBackgroundColor(desktop.colors()?.header ?? TOOLBAR_BG);
+    popoverView.setBackgroundColor('#00000000');
+    popoverView.setVisible(false);
+    desktop.dress(chromeView.webContents);
+    desktop.dress(popoverView.webContents);
+  }
 
   const contentView = adoptedContents
     ? new WebContentsView({ webContents: adoptedContents })
@@ -191,31 +202,17 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     contentView,
     chromeView,
     partition: PARTITION,
-    toolbarHeight: TOOLBAR_HEIGHT,
     cornerRadius: POPUP_RADIUS,
     onClosed: () => { if (!contentView.webContents.isDestroyed()) contentView.webContents.focus(); },
   });
 
-  const popoverView = new WebContentsView({ webPreferences: chromeUi });
-  popoverView.setBackgroundColor('#00000000');
-  popoverView.setVisible(false);
-  desktop.dress(popoverView.webContents);
-
-  const mousePanel = new SpaceMousePanel({
-    win,
-    contentView,
-    below: popoverView,
-    toolbarHeight: TOOLBAR_HEIGHT,
-    cornerRadius: POPUP_RADIUS,
-  });
+  const mousePanel = new SpaceMousePanel({ win, contentView, below: popoverView, cornerRadius: POPUP_RADIUS });
 
   // Z-order is load-bearing. The toolbar sits BELOW the content view and extends
   // 2*radius past the seam, so the content view's (unavoidably uniform) rounded TOP
   // corners reveal toolbar colour rather than see-through notches. The popover is on
   // top of both because it must overlay Onshape.
-  win.contentView.addChildView(chromeView);
-  win.contentView.addChildView(contentView);
-  win.contentView.addChildView(popoverView);
+  for (const view of [chromeView, contentView, popoverView]) if (view) win.contentView.addChildView(view);
 
   // WebContentsView does not auto-resize; bounds must be set on every layout change.
   // 'bounds-changed' fires after the view tree is laid out and always carries fresh
@@ -227,9 +224,12 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     if (w === lastW && h === lastH) return;
     lastW = w;
     lastH = h;
-    chromeView.setBounds({ x: 0, y: 0, width: w, height: TOOLBAR_HEIGHT + 2 * CORNER_RADIUS });
-    contentView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: w, height: Math.max(0, h - TOOLBAR_HEIGHT) });
-    popoverView.setBounds({ x: 0, y: 0, width: w, height: h });
+    const page = layouts.pageArea({ width: w, height: h });
+    contentView.setBounds(page);
+    chromeView?.setBounds(layoutName === 'sidebar'
+      ? { x: 0, y: 0, width: page.x, height: h }
+      : { x: 0, y: 0, width: w, height: page.y + 2 * CORNER_RADIUS });
+    popoverView?.setBounds({ x: 0, y: 0, width: w, height: h });
     extPopup.layout();
     mousePanel.layout();
   };
@@ -239,7 +239,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   // Native windows square their corners when maximized or tiled; mirror that.
   const applyCorners = () => {
     const r = win.isMaximized() || win.isFullScreen() ? 0 : CORNER_RADIUS;
-    chromeView.setBorderRadius(r);
+    chromeView?.setBorderRadius(r);
     contentView.setBorderRadius(r);
   };
   applyCorners();
@@ -251,10 +251,12 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
 
   let title = '';
   const pushState = () => {
-    if (win.isDestroyed() || chromeView.webContents.isDestroyed() || contents.isDestroyed()) return;
+    if (win.isDestroyed() || contents.isDestroyed()) return;
     // A BaseWindow does not follow its page's title. The desktop shows this one: in Plasma's
     // title bar and task switcher, and to StreamController, which can match pages on it.
     win.setTitle(title ? `${title} — ShapeShell` : 'ShapeShell');
+    refreshTray();
+    if (!chromeView || chromeView.webContents.isDestroyed()) return;
     chromeView.webContents.send('shell:state', {
       title,
       // Under a title bar KWin draws, the toolbar fades with it when the window loses focus.
@@ -320,7 +322,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   });
 
   const pushExtensions = () => {
-    if (chromeView.webContents.isDestroyed()) return;
+    if (!chromeView || chromeView.webContents.isDestroyed()) return;
     chromeView.webContents.send('shell:extensions', extensions.listActions());
   };
   const stopWatchingExtensions = extensions.onChange(pushExtensions);
@@ -335,7 +337,7 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     windowState.track(win);
   }
 
-  const pages = [chromeView, popoverView, contentView].map(v => v.webContents);
+  const pages = [chromeView, popoverView, contentView].filter(Boolean).map(v => v.webContents);
   win.on('closed', () => {
     stopWatchingExtensions();
     extensions.detachWindow(shellRef);
@@ -343,19 +345,24 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     mousePanel.close();
     shells.delete(shellRef);
     closePages(pages);
+    refreshTray();
     // The Manage window is an accessory: it goes when the last window does.
     if (shells.size === 0 && manage) manage.win.close();
   });
 
-  // BaseWindow has no 'ready-to-show' — that event exists only on BrowserWindow.
-  chromeView.webContents.once('did-finish-load', () => {
+  const start = () => {
     layout();
     pushState();
     pushExtensions();
-  });
-
-  chromeView.webContents.loadFile(path.join(__dirname, 'chrome', 'toolbar.html'));
-  popoverView.webContents.loadFile(path.join(__dirname, 'chrome', 'popover.html'));
+  };
+  if (!hasBar) {
+    start();
+  } else {
+    // BaseWindow has no 'ready-to-show' — that event exists only on BrowserWindow.
+    chromeView.webContents.once('did-finish-load', start);
+    chromeView.webContents.loadFile(path.join(__dirname, 'chrome', 'toolbar.html'), { query: { layout: layoutName } });
+    popoverView.webContents.loadFile(path.join(__dirname, 'chrome', 'popover.html'));
+  }
   if (!adoptedContents) contents.loadURL(url);
 
   return shellRef;
@@ -458,7 +465,7 @@ function openManageWindow() {
     win.show();
     view.webContents.focus();
   });
-  view.webContents.loadFile(path.join(__dirname, 'chrome', 'manage.html'));
+  view.webContents.loadFile(path.join(__dirname, 'chrome', 'manage.html'), { query: { pins: layouts.pinsAppearIn() } });
   // Opening the window is the other moment an update check makes sense.
   extensions.checkForUpdates();
   return manage;
@@ -552,7 +559,7 @@ function registerManageIpc() {
 // The window an IPC message belongs to: the one whose own toolbar or menu page sent it. From
 // any other page or frame there is none.
 function shellFor(event) {
-  const sentBy = view => !view.webContents.isDestroyed() && view.webContents.mainFrame === event.senderFrame;
+  const sentBy = view => view && !view.webContents.isDestroyed() && view.webContents.mainFrame === event.senderFrame;
   return [...shells].find(s => sentBy(s.chromeView) || sentBy(s.popoverView));
 }
 
@@ -570,12 +577,31 @@ function closeMenu(shellRef) {
   refocusContent(shellRef);
 }
 
+/** Does what a menu entry says, in the menu under the toolbar or the one of the tray icon. */
+function act(shellRef, verb) {
+  const contents = shellRef.contentView.webContents;
+  switch (verb) {
+    case 'back': contents.navigationHistory.goBack(); break;
+    case 'forward': contents.navigationHistory.goForward(); break;
+    case 'reload': contents.reload(); break;
+    case 'home': contents.loadURL(DOCUMENTS_URL); break;
+    case 'newWindow': createShellWindow().win.show(); break;
+    case 'spaceMouse': shellRef.mousePanel.open(); break;
+    // Neither refocuses Onshape: that would pull the focus back from the new window.
+    case 'manageExtensions': openManageWindow(); return;
+    case 'quit': app.quit(); return;
+    default: return;
+  }
+  refocusContent(shellRef);
+}
+
 // An HTML popover rather than a native Menu: native menus on Linux are strictly vertical
 // lists — `header`/`palette` row types are macOS-only — so the back/reload/forward icon
 // row is not expressible natively. It also sidesteps native popup positioning entirely,
 // which is where the cropped-in-fullscreen behaviour lives.
 function registerIpc() {
-  ipcMain.on('shell:open-menu', (event, { x, y }) => {
+  // `anchor` is where the clicked button wants what it opens: see layouts.place.
+  ipcMain.on('shell:open-menu', (event, anchor) => {
     const shellRef = shellFor(event);
     if (!shellRef) return;
     const contents = shellRef.contentView.webContents;
@@ -584,24 +610,24 @@ function registerIpc() {
     shellRef.popoverView.setVisible(true);
     shellRef.popoverView.webContents.focus();
     shellRef.popoverView.webContents.send('menu:open', {
-      x: Math.round(Number.isFinite(x) ? x : 0),
-      y: Math.round(Number.isFinite(y) ? y : TOOLBAR_HEIGHT),
+      anchor,
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
       updatesAvailable: extensions.updatesAvailable(),
+      layouts: layouts.menu(),
     });
   });
 
-  // Tray click: open the extension's popup, or fire chrome.action.onClicked when it has
-  // none. `x` is the right edge of the clicked icon, so the popup hangs from it.
-  ipcMain.on('shell:open-extension', (event, { id, x }) => {
+  // A click on an extension's icon: open its popup, or fire chrome.action.onClicked when it
+  // has none.
+  ipcMain.on('shell:open-extension', (event, { id, anchor }) => {
     const shellRef = shellFor(event);
     if (!shellRef || typeof id !== 'string') return;
     shellRef.popoverView.setVisible(false);
     if (extensions.popupUrl(id)) {
       // No refocus here: the popup takes key focus, and its own blur handler closes it.
       // Focus returns to the content view when the popup closes.
-      shellRef.extPopup.toggle(id, Number.isFinite(x) ? x : 0);
+      shellRef.extPopup.toggle(id, anchor);
       return;
     }
     extensions.click(id);
@@ -616,24 +642,15 @@ function registerIpc() {
   ipcMain.on('menu:action', (event, verb) => {
     const shellRef = shellFor(event);
     if (!shellRef) return;
-    const contents = shellRef.contentView.webContents;
+    shellRef.popoverView.setVisible(false);
+    act(shellRef, verb);
+  });
 
-    switch (verb) {
-      case 'back': contents.navigationHistory.goBack(); break;
-      case 'forward': contents.navigationHistory.goForward(); break;
-      case 'reload': contents.reload(); break;
-      case 'home': contents.loadURL(DOCUMENTS_URL); break;
-      case 'newWindow': createShellWindow().win.show(); break;
-      case 'spaceMouse': shellRef.mousePanel.open(); break;
-      case 'manageExtensions':
-        // Hidden without refocusing Onshape, which would pull focus back from the new window.
-        shellRef.popoverView.setVisible(false);
-        openManageWindow();
-        return;
-      case 'quit': app.quit(); return;
-      default: return;
-    }
-    closeMenu(shellRef);
+  // The menu stays open, and shows the choice and when it applies.
+  ipcMain.handle('menu:layout', (event, name) => {
+    if (!shellFor(event)) return null;
+    layouts.choose(name);
+    return layouts.menu();
   });
 }
 
@@ -649,23 +666,96 @@ function registerIpc() {
 // timeout counts down as it would after closing a browser tab. Bitwarden's own timeout keeps
 // running without a window: see src/extensions/alarms.js.
 let tray = null;
+let trayShows = '';
 
 function createTray() {
   tray = new Tray(ICON);
   tray.setToolTip('ShapeShell');
   tray.on('click', openOrRaise);
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open ShapeShell', click: openOrRaise },
-    { type: 'separator' },
-    { label: 'Quit', click: () => app.quit() },
-  ]));
+  refreshTray();
+  extensions.onCatalogChange(refreshTray);
+}
+
+// Linux takes a changed menu only as a whole new one, so it is replaced when what it shows
+// has changed, and at no other time.
+function refreshTray() {
+  if (!tray) return;
+  const items = trayItems();
+  const shows = JSON.stringify(items); // leaves out the click handlers
+  if (shows === trayShows) return;
+  trayShows = shows;
+  tray.setContextMenu(Menu.buildFromTemplate(items.map(({ iconUrl, ...item }) => ({ ...item, icon: menuIcon(iconUrl) }))));
+}
+
+// In the tray layout this is the app's one menu, for the window used last.
+function trayItems() {
+  const line = { type: 'separator' };
+  const open = { label: 'Open ShapeShell', click: openOrRaise };
+  const quit = { label: 'Quit', click: () => app.quit() };
+  if (layouts.current() !== 'tray') return [open, line, quit];
+
+  const hasWindow = shells.size > 0;
+  const history = lastUsed()?.contentView.webContents.navigationHistory;
+  // The window comes to the front first, so that what the entry does is seen.
+  const inWindow = work => async () => {
+    const shellRef = await openOrRaise();
+    if (!shellRef.win.isDestroyed()) work(shellRef);
+  };
+  const item = (label, verb, enabled = hasWindow) => ({ label, enabled, click: inWindow(shellRef => act(shellRef, verb)) });
+  const pinned = extensions.listActions().map(ext => ({
+    label: `${ext.title || ext.name}${ext.badgeText ? ` (${ext.badgeText})` : ''}`.replaceAll('&', '&&'),
+    iconUrl: ext.icon,
+    enabled: hasWindow && ext.enabled,
+    click: inWindow(({ extPopup }) => { if (!extPopup.open(ext.id)) extensions.click(ext.id); }),
+  }));
+  const { options, note } = layouts.menu();
+
+  return [
+    open,
+    line,
+    item('Back', 'back', Boolean(history?.canGoBack())),
+    item('Forward', 'forward', Boolean(history?.canGoForward())),
+    item('Reload', 'reload'),
+    item('Documents', 'home'),
+    { label: 'New Window', click: () => (hasWindow ? createShellWindow().win.show() : openOrRaise()) },
+    line,
+    ...pinned,
+    ...(pinned.length ? [line] : []),
+    item('SpaceMouse…', 'spaceMouse'),
+    { label: `Manage Extensions…${extensions.updatesAvailable() ? ' (updates available)' : ''}`, click: openManageWindow },
+    {
+      label: 'Layout',
+      submenu: [
+        ...options.map(o => ({
+          label: o.label,
+          type: 'radio',
+          checked: o.chosen,
+          click: () => { layouts.choose(o.name); refreshTray(); },
+        })),
+        ...(note ? [line, { label: note, enabled: false }] : []),
+      ],
+    },
+    line,
+    quit,
+  ];
+}
+
+// An extension's icon can be an SVG, which a native menu cannot show.
+function menuIcon(url) {
+  const image = url ? nativeImage.createFromDataURL(url) : null;
+  return image && !image.isEmpty() ? image : undefined;
 }
 
 /** Opens a window, or brings the one used last to the front. */
-function openOrRaise() {
+async function openOrRaise() {
   const last = lastUsed();
-  if (last) raise(last.win);
-  else createShellWindow({ persistBounds: true }).win.show();
+  if (last) {
+    await raise(last.win);
+    return last;
+  }
+  const opened = createShellWindow({ persistBounds: true });
+  opened.win.show();
+  return opened;
 }
 
 // KWin lets a window take the focus from another application's only with an activation token.

@@ -21,6 +21,8 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 
 **Naming (2026-09-19).** Renamed from "Onshape Appliance" to **ShapeShell**, app ID `io.github.akreager.ShapeShell`, ahead of a public release on GitHub (`akreager/ShapeShell`). The old name and Onshape's own logo as the icon were trademark risks and would be rejected by Flathub; `com.allen.*` also implied a domain the owner doesn't control. The app ID determines where user data lives (`~/.var/app/<id>/` in Flatpak, `~/.config/ShapeShell/` from source), so it must not change again after people install it. The icon is an original isometric cube with RGB faces (`build/icon.svg`, rasterised by `npm run icons`); it replaced Onshape's logo, which remains in this repo's earlier git history — one reason the public GitHub repo starts from a fresh single commit. The SVG carries an Anthropic-signed C2PA provenance manifest (no personal data); editing the SVG invalidates that signature.
 
+**Unreleased (2026-12-27), for the owner's move to CachyOS and Plasma:** [a system tray](#the-tray), [Plasma's own title bar and colours](#on-plasma), [a choice of where the menu lives](#layouts), [a SpaceMouse panel](#spacemouse-sensitivity), [the open tab's type in the window title](#stream-deck--streamcontroller-not-a-component-of-this-repo), so a Stream Deck can have a page for each, and Bitwarden's vault timeout, which [never ran on time before](docs/extensions-plan.md#alarms-and-the-lock-screen-2026-12-27). Tested off-screen, and as a Flatpak installed into a copy of the Flatpak directory. Still for the owner: a real vault locking on its timeout, and the panel with the puck in hand.
+
 ## Locked decisions — do not re-litigate
 
 | Area | Decision | Reason |
@@ -40,6 +42,7 @@ ShapeShell/
 ├── src/
 │   ├── main.js              # Electron main process, the tray included
 │   ├── desktop.js           # title bar, colours and font on Plasma
+│   ├── layouts.js           # where the menu lives, and where what it opens goes
 │   ├── screen-lock.js       # hears Plasma's lock screen, for extensions
 │   ├── spacemouse-panel.js  # the SpaceMouse panel's view and IPC
 │   ├── tab-type.js          # the open tab's type, for the window title
@@ -59,7 +62,7 @@ ShapeShell/
 │                             #   spacemouse-bridge, LICENSE, LICENSE.gorilla-websocket, PINNED_COMMIT
 ├── scripts/                  # env-repair, run, package, fetch-bridge, gpu-check, fix-sandbox,
 │                             #   render-icons, release, ext-survey, test-extensions,
-│                             #   smoke-extensions, smoke-tray, smoke-spacemouse, smoke-title, smoke-launch,
+│                             #   smoke-extensions, smoke-tray, smoke-layout, smoke-spacemouse, smoke-title, smoke-launch,
 │                             #   smoke-bridge-reap, tray-client (the desktop's side of the tray icon, for the tests),
 │                             #   run-node-script (+ fixtures/), bridge-patches/ (applied by fetch-bridge)
 ├── build/                    # icon.svg, icon.png, icons/NxN.png
@@ -96,11 +99,20 @@ Radius must be **8, not GNOME's 15**: Chromium declares an opaque region that ca
 
 When `XDG_CURRENT_DESKTOP` names KDE, `src/desktop.js` hands the window over to the desktop (2026-12-27, Plasma 6.8; numbers in [docs/measurements.md](docs/measurements.md#plasma-the-tray-and-the-spacemouse-panel-2026-12-27)):
 
-- **KWin draws the title bar, the frame and the corners.** ShapeShell passes no `titleBarStyle`, its own corners are square, and its title text is hidden because KWin's bar has it. This costs about 28 px of height over the old arrangement. Folding ShapeShell's buttons into KWin's bar isn't possible from Electron.
+- **KWin draws the title bar, the frame and the corners.** ShapeShell passes no `titleBarStyle`, its own corners are square, and its title text is hidden because KWin's bar has it. This costs about 28 px of height over the old arrangement, which two of the [layouts](#layouts) win back. Folding ShapeShell's buttons into KWin's bar isn't possible from Electron.
 - **The toolbar, menu, SpaceMouse panel and Manage window take the desktop's colours and font.** They come from the desktop portal (`org.kde.kdeglobals.*`, read with `gdbus`), which works in the Flatpak with no permission. They reach our pages as `--desktop-*` CSS variables, which each page maps onto its own, with its GNOME colours as the fallback. The Onshape page is never touched.
 - **One Chromium switch, `disable-features=WaylandWpColorManagerV1`**, and only here. Chromium tags its surfaces as sRGB and KWin then lightens their dark tones, so a toolbar in the title bar's own colour did not match it.
 - **Plasma's Global Menu is out of reach** (asked for 2026-12-27, to save the toolbar's height). Electron hands its menu to the panel for X11 windows only. Under Wayland the menu has to be attached to the window's surface (`org_kde_kwin_appmenu`), which Electron 44.4.1 never does and offers no API for. An X11 window could have it, but the Flatpak would then need the X11 socket.
 - **`desktop.js` also hides `.titlebar` and `.title`** in every page it dresses. Don't use those class names for anything that must show.
+
+#### Layouts
+
+The menu offers three on Plasma (2026-12-27, the owner's choice of options): **Toolbar**, the default; **Menu in Tray Icon**, where the window is Onshape's alone; and **Side Bar**, 33 px at the left. `src/layouts.js` keeps the choice in `settings.json` in userData and reads it once, so it applies from the next start.
+
+- **Nothing of ours lies over Onshape but what the user opens.** That is the owner's rule. An option to put the buttons into Onshape's own bar was turned down for it.
+- **`pageArea()` is Onshape's part of the window, and `place()` keeps the popups and the panel inside it.** Take positions from there, never from the toolbar's height.
+- **In the tray layout `chromeView` and `popoverView` are null,** and the tray icon's menu has everything the other menu has, with the pinned extensions as entries. Whatever is added to one menu goes into the other: `popover.html` and `trayItems()` in `main.js`. Both end in `act()`.
+- **Without a title bar from the desktop there is no choice,** and a saved one is ignored: the toolbar is the title bar there.
 
 Measured facts that the implementation depends on:
 
@@ -129,7 +141,7 @@ Measured facts that the implementation depends on:
 
 ### The tray
 
-Closing the last window leaves ShapeShell in the system tray (2026-12-27), so reopening it finds Bitwarden unlocked and Onshape signed in; both keep that in memory only. The icon opens the window or brings it forward, and so does a second launch. Its menu has Open and Quit. Only Quit ends the app.
+Closing the last window leaves ShapeShell in the system tray (2026-12-27), so reopening it finds Bitwarden unlocked and Onshape signed in; both keep that in memory only. The icon opens the window or brings it forward, and so does a second launch. Its menu has Open and Quit, or in the [tray layout](#layouts) everything. Only Quit ends the app.
 
 **KWin refuses `win.focus()` after a click on the tray icon** when another application is in front: it wants an activation token, which Plasma does send with the click (`ProvideXdgActivationToken`) but Electron 44.4.1 does not take. `raise()` in `main.js` therefore hides and shows the window when focusing it fails, because KWin lets a newly mapped window through. A maximized window keeps its place, one that isn't may be centred. A second launch brings its token along and needs none of this. Test it with real clicks: a call over D-Bus, with no other window in front, succeeds either way, which is how this was first missed.
 
@@ -337,13 +349,15 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] The same in the installed Flatpak — owner, 2026-12-12, in a build of the fix that still said 0.3.0; the 0.3.1 release differs from it only in its version
 - [x] The toolbar matches Plasma's title bar, dark and light, focused and not; GNOME's look is unchanged from 0.3.1 — screenshots compared to the pixel, 2026-12-27
 - [x] The tray keeps sign-ins and nothing else: no page left, the vault locks on time and with the screen, Quit quits — `npm run smoke-tray`, with the old code as its control, and the check real Bitwarden runs, in a profile with no account, 2026-12-27
+- [x] Each layout applies from the next start, has everything in it, and lies beside Onshape and not over it — `npm run smoke-layout`, with three deliberate faults as controls, and on Plasma 6.8 with real Bitwarden, off-screen, from source and as a Flatpak, 2026-12-27
 - [x] A click on the tray icon brings the window forward from behind another application's, minimized and maximized too, and StreamController's KWin script reports its title as before — real clicks, off-screen, 2026-12-27
 - [x] The SpaceMouse panel shows, saves and applies settings — `npm run smoke-spacemouse`, 2026-12-27
 - [x] The window title starts with the open tab's type and goes straight from one to the next — `npm run smoke-title`, with controls that fail, and real Onshape tabs in the Flatpak with a simulated deck, 2026-12-27
+- [x] Tray, colours, panel and lock screen in the Flatpak on CachyOS and Plasma 6.8 — off-screen, in a copy of the Flatpak directory, 2026-12-27
 - [ ] A real vault, unlocked, locks on its own timeout with the window closed — the owner's account
 - [ ] The SpaceMouse panel with the puck in hand — the owner's
 - [ ] A deck page per tab type on the real Stream Deck — the owner's
-- [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
+- [ ] Flatpak on a non-NVIDIA GPU — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof
 

@@ -20,6 +20,7 @@
     "smoke-bridge-reap": "bash scripts/smoke-bridge-reap.sh",
     "smoke-extensions": "bash scripts/run-node-script.sh scripts/smoke-extensions.js",
     "smoke-tray": "bash scripts/run-node-script.sh scripts/smoke-tray.js",
+    "smoke-layout": "bash scripts/run-node-script.sh scripts/smoke-layout.js",
     "smoke-spacemouse": "bash scripts/run-node-script.sh scripts/smoke-spacemouse.js",
     "smoke-title": "bash scripts/run-node-script.sh scripts/smoke-title.js",
     "fix-sandbox": "bash scripts/fix-sandbox.sh",

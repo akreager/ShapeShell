@@ -8,6 +8,7 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 
 - Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, SpaceMouse, extensions, Quit)
 - **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colours and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
+- **Makes room for Onshape** — on Plasma, the toolbar can be a bar at the side instead, or its menu can move to the tray icon. See [Layout](#layout)
 - **Stays in the system tray** when you close the window, so Onshape and Bitwarden are still signed in when you open it again. Their own timeouts keep running, as they would in a browser
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
 - **SpaceMouse support built in**, with a panel to tune speeds, dead zones and axes while you move the model. The bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
@@ -38,6 +39,20 @@ A `.flatpak` file is an installer package, not a program — running it directly
 For hardware WebGL on **NVIDIA**, Flatpak needs the GL extension matching your *exact* driver version, e.g. `org.freedesktop.Platform.GL.nvidia-595-91-07` for driver 595.91.07. `flatpak update` normally installs it; reinstall it after driver updates. AMD and Intel need nothing extra.
 
 Uninstall with `flatpak uninstall --user io.github.akreager.ShapeShell`.
+
+## Layout
+
+On KDE Plasma, **Layout** in the menu says where the menu and the extension icons live. A choice applies after you quit ShapeShell and open it again.
+
+| Layout | Where the menu is | What Onshape gets |
+|---|---|---|
+| Toolbar (default) | in a bar under the title bar | the rest of the window |
+| Menu in Tray Icon | right-click ShapeShell's icon in the system tray | the whole window |
+| Side Bar | at the top of a narrow bar down the left side | the full height |
+
+ShapeShell draws nothing over Onshape but the menus, popups and panels you open yourself.
+
+On GNOME the toolbar is also the title bar, so there is nothing to choose there.
 
 ## Extensions
 
@@ -118,6 +133,7 @@ npm start
 | `npm run test-extensions` | Unit tests for the extension installer and update checks (`TEST_NETWORK=1` adds live downloads) |
 | `npm run smoke-extensions` | Toolbar, popup and Manage Extensions regression test in a real window |
 | `npm run smoke-tray` | Check that closing to the tray keeps sign-ins, and that a vault still locks on time (needs a desktop with a tray) |
+| `npm run smoke-layout` | Check that a layout chosen in the menu applies from the next start, and that everything works from there (needs Plasma) |
 | `npm run smoke-spacemouse` | Check the SpaceMouse panel against the real bridge, with a throwaway settings file |
 | `npm run smoke-title` | Check that the window title starts with the type of the open Onshape tab |
 | `npm run smoke-launch` | Check that `npm start` still puts a window on screen |

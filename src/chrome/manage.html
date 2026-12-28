@@ -131,7 +131,7 @@
 <div class="titlebar">Extensions</div>
 
 <main>
-  <p class="intro">Supported extensions have been tested with ShapeShell. Updates are never installed automatically. Pinned extensions appear in the toolbar.</p>
+  <p class="intro">Supported extensions have been tested with ShapeShell. Updates are never installed automatically. Pinned extensions appear in the <span id="pins">toolbar</span>.</p>
   <ul class="list" id="list" aria-label="Extensions"></ul>
 </main>
 
@@ -163,6 +163,9 @@
   const api = window.manageApi;
   const list = document.getElementById('list');
   const statusLine = document.getElementById('status');
+  // Where pinned extensions appear follows from the layout the user chose.
+  const pins = new URLSearchParams(location.search).get('pins') ?? 'toolbar';
+  document.getElementById('pins').textContent = pins;
 
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
@@ -264,10 +267,10 @@
       first = iconButton({ role: 'primary', key: r.key, symbol: 'i-check', label: r.latestVersion ? 'Up to date' : 'Not checked yet', disabled: true });
     }
 
-    const pinLabel = !installed ? 'Pin to toolbar (install first)'
-      : !r.loaded ? 'Pin to toolbar (not loaded)'
-      : !r.canPin ? 'This extension has no toolbar button'
-      : r.pinned ? 'Unpin from toolbar' : 'Pin to toolbar';
+    const pinLabel = !installed ? `Pin to ${pins} (install first)`
+      : !r.loaded ? `Pin to ${pins} (not loaded)`
+      : !r.canPin ? 'This extension has no button'
+      : r.pinned ? `Unpin from ${pins}` : `Pin to ${pins}`;
     const pin = iconButton({ role: 'pin', key: r.key, symbol: 'i-pin', label: pinLabel, disabled: !r.canPin || busy, pressed: r.canPin ? r.pinned : null, onClick: () => api.pin(r.key, !r.pinned) });
 
     const remove = iconButton({ role: 'remove', key: r.key, symbol: 'i-rm', label: installed ? `Remove ${r.name}` : 'Remove (not installed)', variant: 'danger', disabled: !installed || busy, onClick: () => removeRow(r) });

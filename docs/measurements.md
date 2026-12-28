@@ -144,7 +144,7 @@ Real pointer clicks in the same off-screen session, with plasmashell's own panel
 | `win.focus()` with Dolphin in front | works, 11 of 12 |
 | `win.focus()` with an Electron window in front | refused, 8 of 8 |
 
-So ShapeShell tries `focus()` for 150 ms and then hides and shows the window. With that, a click brought back a covered, a minimized, a maximized and a closed window and so did a choice in the menu. The Flatpak does the same. A second launch from Plasma's launcher needs only `focus()`, since its token arrives.
+So ShapeShell tries `focus()` for 150 ms and then hides and shows the window. With that, a click brought back a covered, a minimized, a maximized and a closed window, a choice in the menu brought both the main and the Manage window forward, and Bitwarden's popup opened after it. The Flatpak does the same. A second launch from Plasma's launcher needs only `focus()`, since its token arrives.
 
 A window shown anew keeps its icon and its 3D view, and a deck page stays right: the KWin script of the StreamController fork reported the raised window's title and class at once, and the next Onshape tab after that.
 

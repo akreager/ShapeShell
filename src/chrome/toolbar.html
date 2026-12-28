@@ -67,7 +67,7 @@
   /* Balances the tray and hamburger so the title stays optically centred; its width is
      kept in sync with the right-hand controls in script below. */
   .spacer { flex: none; width: 32px; }
-  /* Extension tray, left of the hamburger. */
+  /* The extensions' icons, left of the hamburger. */
   .tray { display: flex; align-items: center; }
   .tray button { position: relative; width: 26px; }
   .tray img { width: 16px; height: 16px; object-fit: contain; }
@@ -90,6 +90,13 @@
     line-height: 10px;
     text-align: center;
   }
+  /* The same bar down the left side of the window, with the hamburger at the top. */
+  .sidebar .bar { flex-direction: column; height: 100%; padding: 2px 0; border: 0; border-right: 1px solid var(--line); }
+  .sidebar .title, .sidebar .spacer { display: none; }
+  .sidebar .tray { flex-direction: column; }
+  .sidebar button { margin: 2px 0; }
+  .sidebar .tray button { width: 28px; }
+  .sidebar #menu { order: -1; }
 </style>
 </head>
 <body>
@@ -102,10 +109,18 @@
   </button>
 </div>
 <script>
-  document.getElementById('menu').addEventListener('click', (e) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    window.shellApi.openMenu(Math.round(r.right), Math.round(r.bottom));
-  });
+  const sidebar = new URLSearchParams(location.search).get('layout') === 'sidebar';
+  document.documentElement.classList.toggle('sidebar', sidebar);
+
+  // What a button opens hangs from the button's right edge or, in the side bar, stands beside it.
+  const anchorOf = (button) => {
+    const r = button.getBoundingClientRect();
+    return sidebar
+      ? { left: Math.round(r.right) + 4, top: Math.round(r.top) }
+      : { right: Math.round(r.right), top: Math.round(r.bottom) + 4 };
+  };
+
+  document.getElementById('menu').addEventListener('click', e => window.shellApi.openMenu(anchorOf(e.currentTarget)));
 
   window.shellApi.onState((s) => {
     document.getElementById('title').textContent = s.title || 'Onshape';
@@ -141,10 +156,7 @@
         button.append(badge);
       }
 
-      button.addEventListener('click', (e) => {
-        const r = e.currentTarget.getBoundingClientRect();
-        window.shellApi.openExtension(ext.id, Math.round(r.right));
-      });
+      button.addEventListener('click', e => window.shellApi.openExtension(ext.id, anchorOf(e.currentTarget)));
       tray.append(button);
     }
     // Keep the title optically centred as icons come and go.

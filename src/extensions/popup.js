@@ -11,34 +11,34 @@
 // blur-based popup would vanish while the user was reading it.
 
 const { WebContentsView, shell } = require('electron');
+const layouts = require('../layouts');
 const manager = require('./manager');
 
 const MAX_WIDTH = 800;
 const MAX_HEIGHT = 600;
 const MIN_WIDTH = 240;
 const MIN_HEIGHT = 80;
-const MARGIN = 8;
 
 class ExtensionPopup {
-  constructor({ win, contentView, chromeView, partition, toolbarHeight, cornerRadius, onClosed }) {
+  /** `chromeView` is the toolbar or side bar; there is none when the menu is the tray icon's. */
+  constructor({ win, contentView, chromeView, partition, cornerRadius, onClosed }) {
     this.win = win;
     this.contentView = contentView;
     this.chromeView = chromeView;
     this.partition = partition;
-    this.toolbarHeight = toolbarHeight;
     this.cornerRadius = cornerRadius;
     this.onClosed = onClosed || (() => {});
     this.view = null;
     this.extId = null;
-    this.anchorRight = 0;
+    this.anchor = undefined;
     this.size = { width: 360, height: 480 };
     this.lastClosed = { extId: null, at: 0 };
     this.dismissers = [];
   }
 
   // A click in the Onshape view or the toolbar dismisses the popup, as does the whole window
-  // losing focus. Clicking the popup's own tray icon lands here first, which is what makes a
-  // second click on that icon close it rather than reopen it (see toggle).
+  // losing focus. Clicking the popup's own icon lands here first, which is what makes a second
+  // click on that icon close it rather than reopen it (see toggle).
   watchForDismissal() {
     if (this.win.isDestroyed()) return;
     const onInput = (_event, input) => { if (input.type === 'mouseDown') this.close(); };
@@ -63,7 +63,7 @@ class ExtensionPopup {
     return Boolean(this.view);
   }
 
-  toggle(extId, anchorRight) {
+  toggle(extId, anchor) {
     if (this.isOpen && this.extId === extId) {
       this.close();
       return false;
@@ -71,10 +71,11 @@ class ExtensionPopup {
     // Clicking the icon of an open popup blurs it, so it has already closed itself by the
     // time the click arrives. Without this the popup would flicker shut and reopen.
     if (this.lastClosed.extId === extId && Date.now() - this.lastClosed.at < 250) return false;
-    return this.open(extId, anchorRight);
+    return this.open(extId, anchor);
   }
 
-  open(extId, anchorRight) {
+  /** Opens it at `anchor`, the point its button gave (see layouts.place). */
+  open(extId, anchor) {
     const url = manager.popupUrl(extId);
     if (!url) return false;
     this.close();
@@ -93,7 +94,7 @@ class ExtensionPopup {
     });
     this.view = view;
     this.extId = extId;
-    this.anchorRight = anchorRight;
+    this.anchor = anchor;
     view.setBackgroundColor('#ffffff');
     view.setBorderRadius(this.cornerRadius);
     this.win.contentView.addChildView(view);
@@ -156,12 +157,7 @@ class ExtensionPopup {
 
   layout() {
     if (!this.view || this.win.isDestroyed()) return;
-    const { width: winW, height: winH } = this.win.contentView.getBounds();
-    const width = Math.min(this.size.width, Math.max(MIN_WIDTH, winW - 2 * MARGIN));
-    const height = Math.min(this.size.height, Math.max(MIN_HEIGHT, winH - this.toolbarHeight - 2 * MARGIN));
-    // Hangs from the right edge of the tray icon, like Chrome, but never off-window.
-    const x = Math.max(MARGIN, Math.min(Math.round(this.anchorRight - width), winW - width - MARGIN));
-    this.view.setBounds({ x, y: this.toolbarHeight + MARGIN, width, height });
+    this.view.setBounds(layouts.place(this.win, this.size, this.anchor));
   }
 
   destroy() {

@@ -11,14 +11,14 @@ const { WebContentsView, ipcMain } = require('electron');
 const path = require('node:path');
 const bridge = require('./bridge');
 const desktop = require('./desktop');
+const layouts = require('./layouts');
 
-const MARGIN = 8;
 const panels = new Map(); // webContents.id of an open panel -> the panel
 
 class SpaceMousePanel {
-  /** `below` is the view the panel must stay under: the main menu opens in the same corner. */
-  constructor({ win, contentView, below, toolbarHeight, cornerRadius }) {
-    Object.assign(this, { win, contentView, below, toolbarHeight, cornerRadius });
+  /** `below` is the view the panel must stay under, if any: the menu opens in the same corner. */
+  constructor({ win, contentView, below, cornerRadius }) {
+    Object.assign(this, { win, contentView, below, cornerRadius });
     this.view = null;
     this.size = { width: 0, height: 0 };
   }
@@ -39,8 +39,7 @@ class SpaceMousePanel {
     view.setVisible(false); // until the page has its values and knows its size
     desktop.dress(view.webContents);
     panels.set(view.webContents.id, this);
-    const views = this.win.contentView.children;
-    this.win.contentView.addChildView(view, views.indexOf(this.below));
+    this.win.contentView.addChildView(view, this.below ? this.win.contentView.children.indexOf(this.below) : undefined);
     view.webContents.loadFile(path.join(__dirname, 'chrome', 'spacemouse.html'));
   }
 
@@ -55,10 +54,7 @@ class SpaceMousePanel {
 
   layout() {
     if (!this.view || this.win.isDestroyed()) return;
-    const { width: winW, height: winH } = this.win.contentView.getBounds();
-    const width = Math.min(this.size.width, winW - 2 * MARGIN);
-    const height = Math.min(this.size.height, winH - this.toolbarHeight - 2 * MARGIN);
-    this.view.setBounds({ x: winW - width - MARGIN, y: this.toolbarHeight + MARGIN, width, height });
+    this.view.setBounds(layouts.place(this.win, this.size));
   }
 
   focusOnshape() {
