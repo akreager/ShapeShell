@@ -35,6 +35,11 @@ let sayScreenLocked = null;
 require('../src/screen-lock').watch = (onChange) => { sayScreenLocked = onChange; };
 const extensions = require('../src/extensions/manager');
 
+// Electron shows an error like these in a message box and waits, and until someone closes it no
+// timer runs, the vault's included.
+const errors = [];
+process.on('uncaughtException', e => errors.push(e.message));
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(test, ms) {
   const deadline = Date.now() + ms;
@@ -51,6 +56,7 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${name}${detail === '' ? '' : ` (${detail})`}`);
 }
 function finish() {
+  check('no error in the main process', errors.length === 0, errors.join('; '));
   console.log(failures === 0 ? 'TRAY SMOKE: PASS' : `TRAY SMOKE: ${failures} FAILED`);
   app.exit(failures === 0 ? 0 : 1);
 }
@@ -72,6 +78,18 @@ async function storedVault(ses) {
   } finally {
     win.destroy();
   }
+}
+
+// Resolves while the vault's worker is stopping: it is still listed as running then, but takes
+// nothing any more. Chromium does this after 30 idle seconds; DevTools can ask for it.
+async function whileStopping(ses) {
+  const win = new BrowserWindow({ show: false, webPreferences: { session: ses } });
+  await win.loadURL(`chrome-extension://${action('ShapeShell vault probe').id}/report.html`);
+  win.webContents.debugger.attach();
+  await win.webContents.debugger.sendCommand('ServiceWorker.enable');
+  const stopping = new Promise(resolve => ses.serviceWorkers.on('running-status-changed', e => e.runningStatus === 'stopping' && resolve()));
+  win.webContents.debugger.sendCommand('ServiceWorker.stopAllWorkers').then(() => win.destroy());
+  await stopping;
 }
 
 async function run(ses) {
@@ -111,9 +129,17 @@ async function run(ses) {
     `${vault()} after ${Math.round((Date.now() - unlockedAt) / 100) / 10} s`);
 
   await unlock();
+  check('it unlocks again after the restart that follows a lock', vault() === 'OPEN', vault());
   sayScreenLocked?.(true);
   await until(() => vault() !== 'OPEN', 3000);
   check('the vault locks when the screen does', vault() === 'SCRN', vault());
+
+  await unlock();
+  await whileStopping(ses);
+  sayScreenLocked?.(true);
+  await until(() => vault() !== 'OPEN', 3000);
+  check('also when its worker is just stopping', vault() === 'SCRN', vault());
+  await sleep(5500); // ShapeShell lets go of a worker it woke after 5 s
 
   // A second launch finds the first one and leaves.
   const second = spawn(process.execPath, [ROOT, `--user-data-dir=${PROFILE}`], { stdio: 'ignore' });

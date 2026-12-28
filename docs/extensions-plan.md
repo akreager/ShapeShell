@@ -355,6 +355,7 @@ Bitwarden depends on both. It checks its timeout every 10 seconds, for the first
 - **`src/extensions/alarms.js` is `chrome.alarms`**, run by the main process: `create`, `get`, `getAll`, `clear`, `clearAll` and `onAlarm`, with Chrome's 30-second floor for installed extensions. Alarms are kept in memory, and extensions set theirs again at startup. The clock is read at least every 30 seconds, so an alarm that came due while the computer slept fires at most that late after it wakes.
 - **`src/screen-lock.js` listens for Plasma's lock screen** and sends `idle.onStateChanged` with `locked` or `active`, never `idle`. It runs only while an extension with the `idle` permission is loaded.
 - **Both events wake a sleeping worker and hold it open for 5 seconds.** A message does not keep a worker alive the way a Chrome event does.
+- **The worker may be gone before those 5 seconds are over, or be stopping when an event is due.** Bitwarden restarts itself after every lock, to clear its memory. Electron then throws when ShapeShell lets go of the old worker (`ServiceWorkerMain is destroyed`), and when it tries to hold one that is stopping (`Unable to start service worker task`). The first is ignored, the second wakes a new worker, and the alarm clock sets its next time before it sends anything.
 
 **Measured:**
 
@@ -362,7 +363,22 @@ Bitwarden depends on both. It checks its timeout every 10 seconds, for the first
 - **The fixture.** `npm run smoke-tray` loads `vault-probe`, a stand-in vault with one 45-second alarm, so that its worker is asleep when the alarm comes due. With no window open the vault locks at 45.1 seconds, and it locks when the screen does. Without the change it was still open after 53 seconds and ignored the screen lock.
 - **A real Plasma lock**, in a private KWin session, reached the listener as `locked`. The unlock was not seen there. In the Flatpak the listener hears both, through `--talk-name=org.freedesktop.ScreenSaver`, and nothing once that permission is taken away.
 
-**Not verified:** a real vault locking on its own timeout. That needs the owner's account.
+**The two errors were the owner's find (2026-12-27)**, trying the first build with their own vault and a 1-minute timeout. The vault did lock, and 5 seconds later came the first error box. An open one stops every timer in the main process, so Bitwarden's worker fell asleep behind it, and the next alarm raised the second, which also stopped the alarm clock. The tests had missed it because the stand-in vault did not restart itself. It does now, and `npm run smoke-tray` fails on any error in the main process.
+
+**Real Bitwarden with a vault (2026-12-27).** Bitwarden 2026.11.2 signed in to an account made up in the test, whose servers were a handler for `https` in the test's own session. Each time it locked and restarted itself, with no error in the main process:
+
+| How it locks | Result |
+|---|---|
+| 1-minute timeout, window closed | locked 59 seconds after the window closed; unlocked, it locked again |
+| **On system lock** | locked at once; unlocked, it locked again |
+| **Lock now** in its popup | locked at once, 20 times in a row |
+| Popup left open past the timeout | stays unlocked, as Bitwarden means it to; once another window came forward the popup closed, and the vault locked within 10 seconds |
+
+The code before the fix raised the first error after the 1-minute timeout and after every screen lock.
+
+To build such a test again: `config`, `prelogin`, `connect/token` and `sync` are enough, with one security stamp in all of them. `sync` must also return the key id Bitwarden posts to `accounts/key-management/user-key-id`. Without it Bitwarden sets its key again without end, and one **Lock now** in about a hundred came to nothing.
+
+**Still for the owner:** the same with their own vault and no error.
 
 ## Installing without a browser
 

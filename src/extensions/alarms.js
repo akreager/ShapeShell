@@ -75,17 +75,19 @@ class Alarms {
 
   tick() {
     const now = Date.now();
+    const due = [];
     for (const [extId, alarms] of this.byExtension) {
       for (const alarm of [...alarms.values()]) {
         if (alarm.scheduledTime > now) continue;
-        const due = { ...alarm };
+        due.push([extId, { ...alarm }]);
         // However many periods were slept through, it fires once.
         if (alarm.periodInMinutes) alarm.scheduledTime = now + Math.max(alarm.periodInMinutes * MINUTE, 100);
         else alarms.delete(alarm.name);
-        this.fire(extId, due);
       }
     }
+    // Before any is sent, so that the clock goes on whatever comes of that.
     this.schedule();
+    for (const [extId, alarm] of due) this.fire(extId, alarm);
   }
 }
 

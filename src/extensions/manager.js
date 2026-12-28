@@ -669,7 +669,11 @@ function deliverHeld(entry, name, args) {
 function sendToWorker(worker, channel, args, hold) {
   if (hold) {
     const task = worker.startTask();
-    setTimeout(() => task.end(), HOLD_MS);
+    setTimeout(() => {
+      // Electron throws if the worker is gone by now, as after a vault has locked: Bitwarden
+      // then restarts itself to clear its memory.
+      try { task.end(); } catch { /* nothing left to let go of */ }
+    }, HOLD_MS);
   }
   worker.send(channel, ...args);
 }
@@ -679,17 +683,20 @@ function sendToWorker(worker, channel, args, hold) {
 function deliver(entry, channel, args, { hold = false, ...from } = {}) {
   const workers = runningWorkers()
     .filter(w => w.scope && w.scope.startsWith(entry.extension.url) && w.worker !== from.worker);
-  if (workers.length === 0 && entry.hasWorker && !from.worker) {
-    extSession.serviceWorkers.startWorkerForScope(entry.extension.url)
-      .then(worker => sendToWorker(worker, channel, args, hold))
-      .catch((e) => {
-        // Once per extension: this used to log on every event of every navigation.
-        if (entry.wakeFailed) return;
-        entry.wakeFailed = true;
-        log(`could not wake the worker for ${entry.extension.name}: ${e.message}`);
-      });
+  const wake = () => extSession.serviceWorkers.startWorkerForScope(entry.extension.url)
+    .then(worker => sendToWorker(worker, channel, args, hold))
+    .catch((e) => {
+      // Once per extension: this used to log on every event of every navigation.
+      if (entry.wakeFailed) return;
+      entry.wakeFailed = true;
+      log(`could not wake the worker for ${entry.extension.name}: ${e.message}`);
+    });
+  if (workers.length === 0 && entry.hasWorker && !from.worker) wake();
+  for (const { worker } of workers) {
+    // A worker that is stopping is still listed as running, but cannot be held any more. Woken,
+    // the extension gets a new one as soon as that has stopped.
+    try { sendToWorker(worker, channel, args, hold); } catch { wake(); }
   }
-  for (const { worker } of workers) sendToWorker(worker, channel, args, hold);
   for (const page of pagesOf(entry)) {
     if (page === from.webContents) continue;
     // While a page navigates within itself (Bitwarden reloads its popup after unlocking),
