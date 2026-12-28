@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <title>ShapeShell menu</title>
 <style>
-  :root { --panel: #303033; --fg: #e4e4e4; --fg-dim: #7d7d81; --hover: #3f3f44; --line: #4a4a4f; --accent: #6ea0f0; }
+  /* --desktop-* come from src/desktop.js, on Plasma only. */
+  :root {
+    --panel: var(--desktop-window, #303033); --fg: var(--desktop-text, #e4e4e4); --fg-dim: var(--desktop-dim, #7d7d81);
+    --hover: var(--desktop-press, #3f3f44); --outline: var(--desktop-highlight, transparent);
+    --line: var(--desktop-line, #4a4a4f); --accent: var(--desktop-link, #6ea0f0);
+  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
@@ -12,7 +17,7 @@
     /* Transparent everywhere except the panel, so the window beneath shows through. */
     background: transparent;
     color: var(--fg);
-    font: 13px/1 system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif;
+    font: var(--desktop-font-size, 13px)/1 var(--desktop-font-family, system-ui), sans-serif;
     user-select: none;
     cursor: default;
     overflow: hidden;
@@ -22,7 +27,7 @@
     min-width: 232px;
     padding: 6px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--desktop-radius, 10px);
     background: var(--panel);
     box-shadow: 0 6px 24px rgba(0, 0, 0, .45);
   }
@@ -40,14 +45,14 @@
     width: 100%;
     padding: 8px 10px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--desktop-radius, 6px);
     background: transparent;
     color: var(--fg);
     font: inherit;
     text-align: left;
     cursor: default;
   }
-  button:hover:not(:disabled) { background: var(--hover); }
+  button:hover:not(:disabled) { background: var(--hover); box-shadow: inset 0 0 0 1px var(--outline); }
   button:disabled { color: var(--fg-dim); }
   hr { height: 1px; margin: 5px 2px; border: 0; background: var(--line); }
   /* Updates are never installed automatically; this dot is the only sign one exists. */

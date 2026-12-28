@@ -2,13 +2,14 @@
 
 const { app, BaseWindow, WebContentsView, Menu, dialog, session, shell, ipcMain, nativeTheme } = require('electron');
 const path = require('node:path');
+const desktop = require('./desktop');
 const windowState = require('./window-state');
 const bridge = require('./bridge');
 const extensions = require('./extensions/manager');
 const { ExtensionPopup } = require('./extensions/popup');
 
 // ---------------------------------------------------------------------------
-// Chromium switches: deliberately NONE.
+// Chromium switches: NONE, except the one src/desktop.js sets on Plasma.
 //
 // Measured on the target machine (Ubuntu 26.04 Wayland, GTX 1660, NVIDIA 595.84,
 // Electron 44.4.1): with zero switches Electron selects native Wayland and reports
@@ -45,7 +46,26 @@ const TOOLBAR_BG = '#252526';
 // carves out exactly 8x8 at each corner and Mutter paints declared-opaque areas with
 // blending disabled — a larger arc renders as black wedges. 8px is also plain GTK4's
 // own window.csd radius, so it reads as native.
-const CORNER_RADIUS = 8;
+//
+// Where the desktop frames the window it rounds the corners too, and ours stay square.
+const CORNER_RADIUS = desktop.drawsTitleBars ? 0 : 8;
+const POPUP_RADIUS = desktop.drawsTitleBars ? 5 : 8;
+
+// The window's title bar. Plasma draws its own, with the user's buttons, colours and title
+// bar actions, for any window that does not opt out. Elsewhere the toolbar is the title bar,
+// with native window buttons drawn over it by the browser process. Verified on GNOME: the
+// overlay follows org.gnome.desktop.wm.preferences button-layout, including left-side
+// layouts. hasShadow stays at its default true — the shadow's input region is a ~10px ring
+// outside the window geometry, and that ring is the frameless resize grab area.
+function titleBarOptions(color, symbolColor) {
+  if (desktop.drawsTitleBars) return {};
+  return { titleBarStyle: 'hidden', titleBarOverlay: { color, symbolColor, height: TOOLBAR_HEIGHT } };
+}
+
+// A transparent ROOT view is what actually lets the child views' rounded corners show through
+// to the desktop. `transparent: true` on the window would also work but costs the drop
+// shadow, the resize grab ring, and the native window buttons.
+const ROOT_BG = desktop.drawsTitleBars ? WINDOW_BG : '#00000000';
 
 // Onshape's client classifier reads Electron's default UA as Chrome, which is supported.
 // So no userAgentFallback override. Constraint: productName must never contain the
@@ -125,18 +145,9 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     ...(Number.isFinite(saved.x) ? { x: saved.x, y: saved.y } : {}),
     backgroundColor: WINDOW_BG,
     show: false,
-    // Native GNOME-themed window buttons drawn by the browser process, over our toolbar
-    // strip. Verified on this machine: the overlay follows the user's
-    // org.gnome.desktop.wm.preferences button-layout, including left-side layouts.
-    // hasShadow stays at its default true — the shadow's input region is a ~10px ring
-    // outside the window geometry, and that ring is the frameless resize grab area.
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: TOOLBAR_BG, symbolColor: '#d4d4d4', height: TOOLBAR_HEIGHT },
+    ...titleBarOptions(TOOLBAR_BG, '#d4d4d4'),
   });
-  // A transparent ROOT view is what actually lets the child views' rounded corners show
-  // through to the desktop. `transparent: true` on the window would also work but costs
-  // the drop shadow, the resize grab ring, and the native window buttons.
-  win.contentView.setBackgroundColor('#00000000');
+  win.contentView.setBackgroundColor(ROOT_BG);
 
   const chromeUi = {
     preload: path.join(__dirname, 'chrome', 'preload.js'),
@@ -146,7 +157,8 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   };
 
   const chromeView = new WebContentsView({ webPreferences: chromeUi });
-  chromeView.setBackgroundColor(TOOLBAR_BG);
+  chromeView.setBackgroundColor(desktop.colors()?.header ?? TOOLBAR_BG);
+  desktop.dress(chromeView.webContents);
 
   const contentView = adoptedContents
     ? new WebContentsView({ webContents: adoptedContents })
@@ -170,13 +182,14 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
     chromeView,
     partition: PARTITION,
     toolbarHeight: TOOLBAR_HEIGHT,
-    cornerRadius: CORNER_RADIUS,
+    cornerRadius: POPUP_RADIUS,
     onClosed: () => { if (!contentView.webContents.isDestroyed()) contentView.webContents.focus(); },
   });
 
   const popoverView = new WebContentsView({ webPreferences: chromeUi });
   popoverView.setBackgroundColor('#00000000');
   popoverView.setVisible(false);
+  desktop.dress(popoverView.webContents);
 
   // Z-order is load-bearing. The toolbar sits BELOW the content view and extends
   // 2*radius past the seam, so the content view's (unavoidably uniform) rounded TOP
@@ -218,13 +231,17 @@ function createShellWindow({ adoptedContents = null, url = START_URL, persistBou
   const contents = contentView.webContents;
 
   const pushState = () => {
-    if (chromeView.webContents.isDestroyed() || contents.isDestroyed()) return;
+    if (win.isDestroyed() || chromeView.webContents.isDestroyed() || contents.isDestroyed()) return;
     chromeView.webContents.send('shell:state', {
       title: contents.getTitle(),
+      // Under a title bar KWin draws, the toolbar fades with it when the window loses focus.
+      active: win.isFocused(),
       canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(),
     });
   };
+  win.on('focus', () => { pushState(); desktop.refresh(); });
+  win.on('blur', pushState);
 
   contents.on('page-title-updated', pushState);
   contents.on('did-navigate', pushState);
@@ -325,8 +342,11 @@ let manage = null;
 
 // The page follows the desktop's light/dark preference through prefers-color-scheme; the
 // title strip behind the native window buttons is ours to colour, so it follows the same
-// preference. The buttons themselves are still drawn natively, in the user's layout.
+// preference. The buttons themselves are still drawn natively, in the user's layout. Under
+// Plasma's own title bar there is no strip, and the page takes the desktop's colours.
 function manageColors() {
+  const own = desktop.colors();
+  if (own) return { bg: own.window, chrome: own.window, symbol: own.text };
   return nativeTheme.shouldUseDarkColors
     ? { bg: '#252526', chrome: '#1e1e1f', symbol: '#e4e4e4' }
     : { bg: '#f6f6f7', chrome: '#e9e9ec', symbol: '#1f1f22' };
@@ -349,11 +369,9 @@ function openManageWindow() {
     title: 'Extensions',
     backgroundColor: colors.bg,
     show: false,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: colors.chrome, symbolColor: colors.symbol, height: TOOLBAR_HEIGHT },
+    ...titleBarOptions(colors.chrome, colors.symbol),
   });
-  // Same rounded-corner arrangement as the main window: see createShellWindow.
-  win.contentView.setBackgroundColor('#00000000');
+  win.contentView.setBackgroundColor(ROOT_BG);
 
   const view = new WebContentsView({
     webPreferences: {
@@ -364,6 +382,7 @@ function openManageWindow() {
     },
   });
   view.setBackgroundColor(colors.bg);
+  desktop.dress(view.webContents);
   win.contentView.addChildView(view);
 
   const layout = () => {
@@ -379,11 +398,12 @@ function openManageWindow() {
 
   const retheme = () => {
     const c = manageColors();
-    win.setTitleBarOverlay({ color: c.chrome, symbolColor: c.symbol, height: TOOLBAR_HEIGHT });
+    if (!desktop.drawsTitleBars) win.setTitleBarOverlay({ color: c.chrome, symbolColor: c.symbol, height: TOOLBAR_HEIGHT });
     win.setBackgroundColor(c.bg);
     view.setBackgroundColor(c.bg);
   };
   nativeTheme.on('updated', retheme);
+  const stopRetheming = desktop.onChange(retheme);
 
   // Nothing in this page navigates. Source links go through manage:open-source, which looks
   // the URL up itself and hands it to the user's browser.
@@ -399,6 +419,7 @@ function openManageWindow() {
   win.on('closed', () => {
     stopWatching();
     nativeTheme.off('updated', retheme);
+    stopRetheming();
     manage = null;
   });
 
@@ -620,7 +641,7 @@ function main() {
     registerManageIpc();
     // Before any window exists: extensions must be loaded before the first navigation, and
     // Electron does not remember them across launches.
-    await extensions.init(ses);
+    await Promise.all([extensions.init(ses), desktop.refresh()]);
 
     createShellWindow({ persistBounds: true }).win.show();
     // Once per launch, in the background: all it can do is light the dot on Manage

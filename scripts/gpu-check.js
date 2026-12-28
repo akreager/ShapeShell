@@ -7,6 +7,8 @@
 const { app, BrowserWindow, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+// Sets the one Chromium switch the app runs with (on Plasma), so this measures the same.
+require('../src/desktop');
 
 // Known software rasterisers. Deliberately vendor-neutral: the gate asserts *hardware*
 // rendering, not any particular GPU.

@@ -96,3 +96,23 @@ The model kept moving after the puck was let go, on about half of all releases. 
 | Why | Linux drops zero-valued relative events and frames left empty (`drivers/input/input.c`); spacenavd treats a relative value as the axis position and never resets it (`dev_usb_linux.c`); the bridge latched spacenavd's last event |
 | Unpatched bridge, puck idle | its `/api/status` read `rx: -28`, above the rotation deadzone, so it was still steering the view |
 | Patched bridge, 100 ms timeout | by eye, the drift became a brief twitch of about 100 ms and stopped. 40 ms then shipped without its own run on the puck |
+
+## Plasma, the tray and the SpaceMouse panel (2026-12-27)
+
+CachyOS, Plasma and KWin 6.8.4 on Wayland, NVIDIA 620.85.02, Electron 44.4.1. Everything ran in a private off-screen KWin session with its own D-Bus, to keep the tests away from the owner's desktop, profile and SpaceMouse settings. "0.3.1" is its source, run the same way.
+
+| Check | Result |
+|---|---|
+| Toolbar against KWin's title bar, pixels from a screenshot | identical in all four cases: Breeze Dark `#292c30` focused and `#202326` not, Breeze Light `#dee0e2` and `#eff0f1` |
+| The same without the colour switch | a toolbar painted `#292c30` came out as `#2d3033`: KWin lightens the dark tones of a surface tagged sRGB, which Chromium's are |
+| Switching between light and dark while ShapeShell runs | Electron announces it up to 10 ms before the portal has the new colours, so reading them at once got the old ones. They are read 300 ms later |
+| GNOME's look (`XDG_CURRENT_DESKTOP=GNOME`), captured page by page against 0.3.1 | toolbar and Manage window, light and dark, identical to the pixel |
+| Hardware WebGL with the colour switch | `npm run gpu-check` passes, and its negative control fails |
+| Plasma's Global Menu | Electron binds KWin's `org_kde_kwin_appmenu_manager` and then attaches no menu, with `libdbusmenu-glib` present or not. KWrite, in the same session, attaches its own |
+
+**The Flatpak**, built from this code and installed into a copy of the Flatpak directory, with a scratch home:
+
+| Check | Result |
+|---|---|
+| Desktop colours and font | read from the portal, with no permission |
+| Hardware WebGL, bridge from the page | GTX 1660 with a 32768 maximum texture size; `200` |

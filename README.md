@@ -6,11 +6,11 @@ An unofficial Linux desktop app for [Onshape](https://cad.onshape.com), distribu
 
 ## Features
 
-- Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, Quit) and native GNOME window buttons that follow your system button layout
+- Onshape in its own window, with a slim toolbar (page title, a hamburger menu with back / forward / reload, Documents, New Window, extensions, Quit)
+- **Fits the desktop** — on KDE Plasma it uses Plasma's own title bar, colours and font, light or dark; on GNOME, native window buttons that follow your button layout, and matching rounded corners
 - Hardware-accelerated WebGL inside the Flatpak sandbox — Onshape's own compatibility check passes every row
 - **SpaceMouse support built in** — the bridge starts and stops with the app and restarts itself if it drops. Its self-signed certificate is trusted only for its own address, never installed system-wide
 - Chromium's sandbox stays on, and the app has no access to your home folder
-- Rounded corners matching GNOME, squaring off when maximized
 - Window size and position remembered; new windows match the main window
 - Links that would open browser tabs open as separate windows; off-site links go to your system browser
 - **Chrome extensions** from a supported list — Bitwarden, Onshape Drawing Comfort and Rally for Onshape — installed from the menu, with their icons and popups in the toolbar. See [Extensions](#extensions)

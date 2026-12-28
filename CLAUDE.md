@@ -39,6 +39,7 @@ Full spec/handoff: [onshapeAppliance.md](onshapeAppliance.md). This file is the 
 ShapeShell/
 ├── src/
 │   ├── main.js              # Electron main process
+│   ├── desktop.js           # title bar, colours and font on Plasma
 │   ├── chrome/              # toolbar.html, popover.html, preload.js,
 │   │                        #   manage.html + manage-preload.js (Manage Extensions window)
 │   ├── extensions/          # manager.js (loading + chrome.action state), api-host.js
@@ -74,6 +75,8 @@ ShapeShell/
 
 ### Window chrome
 
+This is the arrangement on GNOME, and on any desktop that draws no title bars. [Plasma](#on-plasma) draws one, and there ShapeShell uses it.
+
 A `BaseWindow` (`frame` implicitly false via `titleBarStyle: 'hidden'`) holds two `WebContentsView`s: a 32px toolbar at `y=0` loading `src/chrome/toolbar.html`, and the Onshape content below it. Window buttons come from `titleBarOverlay` — drawn natively by the browser process, themed by GNOME, and they follow the user's `org.gnome.desktop.wm.preferences button-layout` (including left-side layouts) with no work on our part. The toolbar reserves that strip in CSS via `env(titlebar-area-width)`.
 
 A third `WebContentsView` sits on top holding the hamburger popover (`src/chrome/popover.html`), normally `setVisible(false)`. It is an HTML popover rather than a native `Menu` because native menus on Linux are strictly vertical lists — the `header`/`palette` horizontal row types are macOS-only — so the back/reload/forward icon row cannot be expressed natively. It also avoids native popup positioning entirely.
@@ -82,12 +85,22 @@ A third `WebContentsView` sits on top holding the hamburger popover (`src/chrome
 
 Radius must be **8, not GNOME's 15**: Chromium declares an opaque region that carves out exactly 8×8 per corner, and Mutter paints declared-opaque areas with blending disabled, so a larger arc renders as black wedges. 8px is plain GTK4's own `window.csd` radius. Corners must drop to 0 when maximized or fullscreen, mirroring libadwaita's `.maximized/.fullscreen` rule. `setBorderRadius` is uniform-only in Electron 44 (the per-corner object throws), which is why the toolbar view is `TOOLBAR_HEIGHT + 2*radius` tall and sits *below* the content view — it backs the content view's unavoidably-rounded top corners so the seam shows toolbar colour instead of see-through notches.
 
+#### On Plasma
+
+When `XDG_CURRENT_DESKTOP` names KDE, `src/desktop.js` hands the window over to the desktop (2026-12-27, Plasma 6.8; numbers in [docs/measurements.md](docs/measurements.md#plasma-the-tray-and-the-spacemouse-panel-2026-12-27)):
+
+- **KWin draws the title bar, the frame and the corners.** ShapeShell passes no `titleBarStyle`, its own corners are square, and its title text is hidden because KWin's bar has it. This costs about 28 px of height over the old arrangement. Folding ShapeShell's buttons into KWin's bar isn't possible from Electron.
+- **The toolbar, menu and Manage window take the desktop's colours and font.** They come from the desktop portal (`org.kde.kdeglobals.*`, read with `gdbus`), which works in the Flatpak with no permission. They reach our pages as `--desktop-*` CSS variables, which each page maps onto its own, with its GNOME colours as the fallback. The Onshape page is never touched.
+- **One Chromium switch, `disable-features=WaylandWpColorManagerV1`**, and only here. Chromium tags its surfaces as sRGB and KWin then lightens their dark tones, so a toolbar in the title bar's own colour did not match it.
+- **Plasma's Global Menu is out of reach** (asked for 2026-12-27, to save the toolbar's height). Electron hands its menu to the panel for X11 windows only. Under Wayland the menu has to be attached to the window's surface (`org_kde_kwin_appmenu`), which Electron 44.4.1 never does and offers no API for. An X11 window could have it, but the Flatpak would then need the X11 socket.
+- **`desktop.js` also hides `.titlebar` and `.title`** in every page it dresses. Don't use those class names for anything that must show.
+
 Measured facts that the implementation depends on:
 
 - **Middle-click and Ctrl-click arrive as disposition `background-tab`, and Chromium passes NO `webContents`** (tab creation is deferred via `OpenURLFromTab`). The handler must therefore pass `url: target` through, or the fresh view falls back to `START_URL` and lands on the documents page — which was exactly the reported bug.
 - **Mutter auto-maximizes** a window whose requested size is near the work area. 1600×1000 on a 1920×1080 display always opened maximized; 1440×900 does not.
 
-- **GNOME 50 Mutter advertises no decoration protocol at all** (no `zxdg_decoration_manager_v1`), so every window is client-decorated. `frame: false` means literally nobody draws a titlebar — that was the original "no way to minimize or close" bug.
+- **GNOME 50 Mutter advertises no decoration protocol at all** (no `zxdg_decoration_manager_v1`), so every window is client-decorated there. KWin does. `frame: false` means literally nobody draws a titlebar — that was the original "no way to minimize or close" bug.
 - **Child windows do not inherit `frame`/`titleBarStyle`/`webPreferences`** — a plain `{action:'allow'}` gets Chromium defaults and a 66px GTK headerbar. Hence the `createWindow` path, which must adopt `options.webContents` *exactly* (`new WebContentsView({ webContents: options.webContents })`) or Electron throws.
 - **`WebContentsView` does not auto-resize.** Lay out on `win.contentView.on('bounds-changed')`, which always carries fresh bounds; `win.on('resize')` can fire stale on Wayland and is only a backstop.
 - **`BaseWindow` has no `ready-to-show`** — that is BrowserWindow-only. Show on the toolbar's `did-finish-load`.
@@ -240,7 +253,7 @@ Unscheduled work, so far a SpaceMouse settings panel, is in [docs/backlog.md](do
 
 ## GPU, sandbox and environment
 
-Hardware WebGL works with **zero Chromium switches** on Electron 44.4.1 under native Wayland (milestone 1, 2026-09-15): ANGLE on the GTX 1660, WebGL2 with a 32768 max texture size, vsync-locked 16.7ms frames, and Onshape's own `/check` page passes every row. The numbers are in [docs/measurements.md](docs/measurements.md#milestone-1-hardware-webgl-2026-09-15) and the raw JSON in `docs/evidence/`. Re-run the gate with `npm run gpu-check`; its `--disable-gpu` negative control must fail.
+Hardware WebGL works with **zero Chromium switches** ([one on Plasma](#on-plasma), for colour, which changes nothing here) on Electron 44.4.1 under native Wayland (milestone 1, 2026-09-15): ANGLE on the GTX 1660, WebGL2 with a 32768 max texture size, vsync-locked 16.7ms frames, and Onshape's own `/check` page passes every row. The numbers are in [docs/measurements.md](docs/measurements.md#milestone-1-hardware-webgl-2026-09-15) and the raw JSON in `docs/evidence/`. Re-run the gate with `npm run gpu-check`; its `--disable-gpu` negative control must fail.
 
 Onshape classifies the default Electron UA as Chrome. The UA carries the productName (`ShapeShell/<version>`), so productName must never contain `edge`, `chromium` or `opr`.
 
@@ -273,7 +286,7 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 ### Deviations from the spec's architecture tree
 
 - **No `src/preload.js`** — nothing to expose in M1, and an empty preload is exactly where a future session would wrongly put the CDP-locked platform spoof.
-- **No GPU/ozone switches** in `main.js`, per the measurements above.
+- **No GPU/ozone switches** in `main.js`, per the measurements above. The one switch in `src/desktop.js` is about colour, on Plasma only.
 - Added `scripts/` (env repair, launcher, GPU gate) and `docs/evidence/`, which the spec tree didn't anticipate.
 
 ## Testing checklist
@@ -292,6 +305,7 @@ Each was measured on this machine. `--use-gl=desktop`, `--use-gl=egl`, `--use-an
 - [x] A window opened for an extension is its own `popup` window, and leaves the Onshape window's size alone — `npm run smoke-extensions` (popout fixture, 0.3.0 as its control) and real Bitwarden in a profile with no account, 2026-12-12
 - [x] Bitwarden's unlock popout with a real unlock: the window stays maximized and the popout closes itself — owner, from source, 2026-12-12
 - [x] The same in the installed Flatpak — owner, 2026-12-12, in a build of the fix that still said 0.3.0; the 0.3.1 release differs from it only in its version
+- [x] The toolbar matches Plasma's title bar, dark and light, focused and not; GNOME's look is unchanged from 0.3.1 — screenshots compared to the pixel, 2026-12-27
 - [ ] Flatpak on a non-NVIDIA GPU, a non-GNOME desktop, and a non-Ubuntu distro — untested
 - [x] Stream Deck page switches on focus — `Auto changing page` in StreamController's log the moment ShapeShell takes focus. HID access is StreamController's concern, not ours
 - [x] ~~DevTools shortcut vs the CDP-attached spoof~~ — moot; there is no CDP debugger and no spoof
